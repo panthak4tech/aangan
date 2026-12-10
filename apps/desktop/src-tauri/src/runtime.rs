@@ -381,15 +381,29 @@ pub fn remove(
         version: version.to_string(),
         variant: variant.to_string(),
     };
-    let mut settings = load_settings(data_dir)?;
+    let mut settings = load_settings_locked(data_dir, None)?;
     let previous_default = settings.default_runtime.clone();
     let removes_default = previous_default.as_ref() == Some(&key);
-    if removes_default {
-        settings.default_runtime = None;
+    let remaining = installed_runtimes(data_dir, None)?
+        .into_iter()
+        .filter(|runtime| {
+            runtime.runtime_id != key.runtime_id
+                || runtime.version != key.version
+                || runtime.variant != key.variant
+        })
+        .collect::<Vec<_>>();
+    let update_default =
+        removes_default || (settings.default_runtime.is_none() && remaining.len() == 1);
+    if update_default {
+        settings.default_runtime = if removes_default {
+            select_default_runtime(&remaining, Some(&key.variant))
+        } else {
+            select_default_runtime(&remaining, None)
+        };
         save_settings(data_dir, &settings)?;
     }
     if let Err(error) = fs::remove_dir_all(&canonical_target) {
-        if removes_default {
+        if update_default {
             settings.default_runtime = previous_default;
             if let Err(restore_error) = save_settings(data_dir, &settings) {
                 return Err(format!(
@@ -423,7 +437,7 @@ pub fn set_default(
     }) {
         return Err("the selected runtime is not installed".into());
     }
-    let mut settings = load_settings(data_dir)?;
+    let mut settings = load_settings_locked(data_dir, None)?;
     settings.default_runtime = Some(key);
     save_settings(data_dir, &settings)
 }
@@ -746,6 +760,12 @@ async fn install_variant(
             eta_secs: None,
         },
     );
+    let key = InstalledRuntimeKey {
+        runtime_id: installed.runtime_id.clone(),
+        version: installed.version.clone(),
+        variant: installed.variant.clone(),
+    };
+    set_default_after_install(data_dir, &key)?;
     Ok(installed)
 }
 
@@ -1051,6 +1071,59 @@ async fn fetch_limited(
 }
 
 pub(crate) fn load_settings(data_dir: &Path) -> Result<RuntimeSettings, String> {
+    let _settings_lock = RUNTIME_SETTINGS_LOCK
+        .lock()
+        .map_err(|error| format!("runtime settings lock is unavailable: {error}"))?;
+    load_settings_locked(data_dir, None)
+}
+
+fn set_default_after_install(
+    data_dir: &Path,
+    installed_key: &InstalledRuntimeKey,
+) -> Result<(), String> {
+    let _settings_lock = RUNTIME_SETTINGS_LOCK
+        .lock()
+        .map_err(|error| format!("runtime settings lock is unavailable: {error}"))?;
+    load_settings_locked(data_dir, Some(installed_key)).map(|_| ())
+}
+
+fn load_settings_locked(
+    data_dir: &Path,
+    preferred_default: Option<&InstalledRuntimeKey>,
+) -> Result<RuntimeSettings, String> {
+    let mut settings = read_settings(data_dir)?;
+    let installed = installed_runtimes(data_dir, None)?;
+    let current_is_installed = settings.default_runtime.as_ref().is_some_and(|key| {
+        installed
+            .iter()
+            .any(|runtime| runtime_matches_key(runtime, key))
+    });
+    if current_is_installed {
+        return Ok(settings);
+    }
+
+    let replacement = preferred_default
+        .filter(|key| {
+            installed
+                .iter()
+                .any(|runtime| runtime_matches_key(runtime, key))
+        })
+        .cloned()
+        .or_else(|| {
+            settings
+                .default_runtime
+                .as_ref()
+                .and_then(|key| select_default_runtime(&installed, Some(&key.variant)))
+        })
+        .or_else(|| (installed.len() == 1).then(|| runtime_key(&installed[0])));
+    if settings.default_runtime != replacement {
+        settings.default_runtime = replacement;
+        save_settings(data_dir, &settings)?;
+    }
+    Ok(settings)
+}
+
+fn read_settings(data_dir: &Path) -> Result<RuntimeSettings, String> {
     match fs::read(data_dir.join(RUNTIME_SETTINGS_FILE)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|error| format!("runtime settings are invalid: {error}")),
@@ -1058,6 +1131,61 @@ pub(crate) fn load_settings(data_dir: &Path) -> Result<RuntimeSettings, String> 
             Ok(RuntimeSettings::default())
         }
         Err(error) => Err(format!("could not read runtime settings: {error}")),
+    }
+}
+
+fn runtime_matches_key(runtime: &InstalledRuntime, key: &InstalledRuntimeKey) -> bool {
+    runtime.runtime_id == key.runtime_id
+        && runtime.version == key.version
+        && runtime.variant == key.variant
+}
+
+fn runtime_key(runtime: &InstalledRuntime) -> InstalledRuntimeKey {
+    InstalledRuntimeKey {
+        runtime_id: runtime.runtime_id.clone(),
+        version: runtime.version.clone(),
+        variant: runtime.variant.clone(),
+    }
+}
+
+fn select_default_runtime(
+    installed: &[InstalledRuntime],
+    preferred_variant: Option<&str>,
+) -> Option<InstalledRuntimeKey> {
+    let same_variant = preferred_variant
+        .map(|variant| {
+            installed
+                .iter()
+                .filter(|runtime| runtime.variant == variant)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let candidates: Vec<_> = if same_variant.is_empty() {
+        installed.iter().collect()
+    } else {
+        same_variant
+    };
+
+    candidates
+        .into_iter()
+        .max_by(|left, right| {
+            compare_runtime_versions(&left.version, &right.version)
+                .then_with(|| left.runtime_id.cmp(&right.runtime_id))
+                .then_with(|| left.variant.cmp(&right.variant))
+        })
+        .map(runtime_key)
+}
+
+fn compare_runtime_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    match (
+        left.strip_prefix('b')
+            .and_then(|value| value.parse::<u64>().ok()),
+        right
+            .strip_prefix('b')
+            .and_then(|value| value.parse::<u64>().ok()),
+    ) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        _ => left.cmp(right),
     }
 }
 
@@ -1242,12 +1370,16 @@ mod tests {
     use super::*;
 
     fn install_record(runtime_dir: &Path) {
+        install_record_for(runtime_dir, "llama.cpp", "b1234", "cpu");
+    }
+
+    fn install_record_for(runtime_dir: &Path, runtime_id: &str, version: &str, variant: &str) {
         fs::create_dir_all(runtime_dir).unwrap();
         let record = RuntimeInstallRecord {
             schema: 1,
-            runtime_id: "llama.cpp".into(),
-            version: "b1234".into(),
-            variant: "cpu".into(),
+            runtime_id: runtime_id.into(),
+            version: version.into(),
+            variant: variant.into(),
             server_exe: "llama-server.exe".into(),
         };
         fs::write(
@@ -1275,6 +1407,170 @@ mod tests {
                 .unwrap()
                 .default_runtime
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn newly_installed_runtime_becomes_default_only_when_no_valid_default_exists() {
+        let data = tempfile::tempdir().unwrap();
+        let first = data.path().join("runtimes/llama.cpp/b1234-cpu");
+        install_record_for(&first, "llama.cpp", "b1234", "cpu");
+        let first_key = InstalledRuntimeKey {
+            runtime_id: "llama.cpp".into(),
+            version: "b1234".into(),
+            variant: "cpu".into(),
+        };
+
+        set_default_after_install(data.path(), &first_key).unwrap();
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(first_key.clone())
+        );
+
+        let second = data.path().join("runtimes/llama.cpp/b1235-cuda");
+        install_record_for(&second, "llama.cpp", "b1235", "cuda");
+        let second_key = InstalledRuntimeKey {
+            runtime_id: "llama.cpp".into(),
+            version: "b1235".into(),
+            variant: "cuda".into(),
+        };
+
+        set_default_after_install(data.path(), &second_key).unwrap();
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(first_key)
+        );
+    }
+
+    #[test]
+    fn newly_installed_runtime_replaces_a_stale_default() {
+        let data = tempfile::tempdir().unwrap();
+        let installed = data.path().join("runtimes/llama.cpp/b1234-cpu");
+        install_record_for(&installed, "llama.cpp", "b1234", "cpu");
+        fs::write(
+            data.path().join(RUNTIME_SETTINGS_FILE),
+            serde_json::to_vec(&RuntimeSettings {
+                default_runtime: Some(InstalledRuntimeKey {
+                    runtime_id: "llama.cpp".into(),
+                    version: "b9999".into(),
+                    variant: "cpu".into(),
+                }),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let installed_key = InstalledRuntimeKey {
+            runtime_id: "llama.cpp".into(),
+            version: "b1234".into(),
+            variant: "cpu".into(),
+        };
+
+        set_default_after_install(data.path(), &installed_key).unwrap();
+
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(installed_key)
+        );
+    }
+
+    #[test]
+    fn removing_default_promotes_newest_runtime_with_the_same_variant() {
+        let data = tempfile::tempdir().unwrap();
+        let old_default = data.path().join("runtimes/llama.cpp/b9000-cuda");
+        let newest_same_variant = data.path().join("runtimes/llama.cpp/b12000-cuda");
+        let newest_overall = data.path().join("runtimes/llama.cpp/b13000-cpu");
+        install_record_for(&old_default, "llama.cpp", "b9000", "cuda");
+        install_record_for(&newest_same_variant, "llama.cpp", "b12000", "cuda");
+        install_record_for(&newest_overall, "llama.cpp", "b13000", "cpu");
+        set_default(data.path(), "llama.cpp", "b9000", "cuda").unwrap();
+
+        remove(data.path(), "llama.cpp", "b9000", "cuda").unwrap();
+
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(InstalledRuntimeKey {
+                runtime_id: "llama.cpp".into(),
+                version: "b12000".into(),
+                variant: "cuda".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn removing_default_falls_back_to_newest_runtime_when_variant_is_unavailable() {
+        let data = tempfile::tempdir().unwrap();
+        let old_default = data.path().join("runtimes/llama.cpp/b9000-vulkan");
+        let older = data.path().join("runtimes/llama.cpp/b12000-cuda");
+        let newest = data.path().join("runtimes/llama.cpp/b13000-cpu");
+        install_record_for(&old_default, "llama.cpp", "b9000", "vulkan");
+        install_record_for(&older, "llama.cpp", "b12000", "cuda");
+        install_record_for(&newest, "llama.cpp", "b13000", "cpu");
+        set_default(data.path(), "llama.cpp", "b9000", "vulkan").unwrap();
+
+        remove(data.path(), "llama.cpp", "b9000", "vulkan").unwrap();
+
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(InstalledRuntimeKey {
+                runtime_id: "llama.cpp".into(),
+                version: "b13000".into(),
+                variant: "cpu".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn stale_default_heals_to_the_newest_matching_variant_on_read() {
+        let data = tempfile::tempdir().unwrap();
+        let older = data.path().join("runtimes/llama.cpp/b9999-cpu");
+        let newest = data.path().join("runtimes/llama.cpp/b13050-cpu");
+        let other_variant = data.path().join("runtimes/llama.cpp/b14000-cuda");
+        install_record_for(&older, "llama.cpp", "b9999", "cpu");
+        install_record_for(&newest, "llama.cpp", "b13050", "cpu");
+        install_record_for(&other_variant, "llama.cpp", "b14000", "cuda");
+        fs::write(
+            data.path().join(RUNTIME_SETTINGS_FILE),
+            serde_json::to_vec(&RuntimeSettings {
+                default_runtime: Some(InstalledRuntimeKey {
+                    runtime_id: "llama.cpp".into(),
+                    version: "b15000".into(),
+                    variant: "cpu".into(),
+                }),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(InstalledRuntimeKey {
+                runtime_id: "llama.cpp".into(),
+                version: "b13050".into(),
+                variant: "cpu".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn startup_migration_selects_the_only_installed_runtime_idempotently() {
+        let data = tempfile::tempdir().unwrap();
+        let only = data.path().join("runtimes/llama.cpp/b1234-cpu");
+        install_record_for(&only, "llama.cpp", "b1234", "cpu");
+
+        let first = load_settings(data.path()).unwrap();
+        let saved = fs::read(data.path().join(RUNTIME_SETTINGS_FILE)).unwrap();
+        let second = load_settings(data.path()).unwrap();
+        let saved_again = fs::read(data.path().join(RUNTIME_SETTINGS_FILE)).unwrap();
+
+        assert_eq!(first.default_runtime, second.default_runtime);
+        assert_eq!(saved, saved_again);
+        assert_eq!(
+            second.default_runtime,
+            Some(InstalledRuntimeKey {
+                runtime_id: "llama.cpp".into(),
+                version: "b1234".into(),
+                variant: "cpu".into(),
+            })
         );
     }
 

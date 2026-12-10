@@ -192,6 +192,10 @@ export function RuntimesView({ active = true }: { active?: boolean }) {
   };
 
   const offline = network?.offlineMode ?? false;
+  const installedRuntimeCount = catalog?.runtimes.reduce(
+    (count, runtime) => count + runtime.installed.length,
+    0,
+  ) ?? 0;
 
   if (!active) return null;
 
@@ -242,6 +246,7 @@ export function RuntimesView({ active = true }: { active?: boolean }) {
                 chosen={chosen}
                 progress={currentProgress}
                 isInstalling={isInstalling}
+                installedRuntimeCount={installedRuntimeCount}
                 offline={offline}
                 labels={t}
                 onChoose={(variant) =>
@@ -319,6 +324,7 @@ function RuntimeCardView({
   chosen,
   progress,
   isInstalling,
+  installedRuntimeCount,
   offline,
   labels,
   onChoose,
@@ -331,6 +337,7 @@ function RuntimeCardView({
   chosen: string | undefined;
   progress: DownloadProgress | undefined;
   isInstalling: boolean;
+  installedRuntimeCount: number;
   offline: boolean;
   labels: typeof en.views.runtimes;
   onChoose: (variant: string) => void;
@@ -420,7 +427,7 @@ function RuntimeCardView({
                 </p>
               </div>
               <div className="flex gap-2">
-                {!item.isDefault && (
+                {installedRuntimeCount >= 2 && !item.isDefault && (
                   <Button variant="outline" size="sm" onClick={() => onMakeDefault(item)}>
                     {labels.makeDefault}
                   </Button>
