@@ -260,6 +260,53 @@ describe("RuntimesView", () => {
     expect(dialog).toContainElement(screen.getByRole("alert"));
   });
 
+  it("hides Make default when only one runtime is installed", async () => {
+    const withInstall = structuredClone(catalog);
+    withInstall.runtimes[0].installed = [{
+      runtimeId: "llama.cpp",
+      version: "b1234",
+      variant: "cpu",
+      path: "C:\\data\\runtimes\\llama.cpp\\b1234-cpu",
+      sizeBytes: 1200,
+      isDefault: false,
+    }];
+    vi.mocked(listRuntimes).mockResolvedValue(withInstall);
+    render(<RuntimesView />);
+
+    await screen.findByText("llama.cpp");
+
+    expect(screen.queryByRole("button", { name: en.views.runtimes.makeDefault }))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows Make default only for non-default runtimes when at least two are installed", async () => {
+    const withInstalls = structuredClone(catalog);
+    withInstalls.runtimes[0].installed = [
+      {
+        runtimeId: "llama.cpp",
+        version: "b1234",
+        variant: "cpu",
+        path: "C:\\data\\runtimes\\llama.cpp\\b1234-cpu",
+        sizeBytes: 1200,
+        isDefault: true,
+      },
+      {
+        runtimeId: "llama.cpp",
+        version: "b1234",
+        variant: "cuda-12.4",
+        path: "C:\\data\\runtimes\\llama.cpp\\b1234-cuda-12.4",
+        sizeBytes: 1200,
+        isDefault: false,
+      },
+    ];
+    vi.mocked(listRuntimes).mockResolvedValue(withInstalls);
+    render(<RuntimesView />);
+
+    expect(await screen.findAllByRole("button", { name: en.views.runtimes.makeDefault }))
+      .toHaveLength(1);
+    expect(screen.getByText(en.views.runtimes.default)).toBeInTheDocument();
+  });
+
   it("clears completed progress when the corresponding installed runtime is removed", async () => {
     let emitProgress: ((next: DownloadProgress) => void) | undefined;
     vi.mocked(listenRuntimeProgress).mockImplementation(async (onProgress) => {

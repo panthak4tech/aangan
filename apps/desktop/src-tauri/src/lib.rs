@@ -684,6 +684,7 @@ pub fn run() -> Result<(), tauri::Error> {
             });
             let loaded =
                 catalog::load_catalog(&data_dir, BUNDLED_CATALOG).map_err(std::io::Error::other)?;
+            runtime::load_settings(&data_dir).map_err(std::io::Error::other)?;
             let restore_manager = downloads.clone();
             let restore_data_dir = data_dir.clone();
             let restore_catalog = loaded.catalog.clone();
