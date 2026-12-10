@@ -1,10 +1,8 @@
 # Code signing policy
 
-Aangan is open source under the MIT license. The project is seeking free
-Authenticode code signing through the SignPath Foundation. No approval or
-signing certificate is in place yet, so release installers are currently
-unsigned. SHA-256 checksums are available for every release; build provenance
-attestations will be available starting with v0.4.0. See the
+Aangan is open source under the MIT license. Release installers are currently
+unsigned. Every release provides SHA-256 checksums, and releases built starting
+with v0.4.0 provide GitHub build provenance attestations. See the
 [README](README.md#verifying-your-download) for verification steps.
 
 ## Roles
