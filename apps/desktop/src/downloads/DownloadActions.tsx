@@ -48,7 +48,7 @@ export function DownloadActions({
 
   if (!progress) {
     return (
-      <div className="flex flex-col items-start gap-1">
+      <div className="flex min-w-0 flex-col items-start gap-1">
         <Button
           size={compact ? "sm" : "default"}
           onClick={() => void run(() => downloads.start(modelId, profile, context))}

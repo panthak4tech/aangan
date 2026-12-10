@@ -200,7 +200,7 @@ export function RuntimesView({ active = true }: { active?: boolean }) {
   if (!active) return null;
 
   return (
-    <section className="flex max-w-4xl flex-col gap-6">
+    <section className="flex min-w-0 max-w-4xl flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h1 className="font-display text-3xl font-semibold tracking-tight">{t.title}</h1>
@@ -353,7 +353,7 @@ function RuntimeCardView({
     ? Math.min(100, Math.floor((progress.done / progress.total) * 100))
     : 0;
   return (
-    <article className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5">
+    <article className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border bg-card p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-semibold text-card-foreground">
