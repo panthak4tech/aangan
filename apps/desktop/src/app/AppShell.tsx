@@ -63,18 +63,18 @@ function AppShellContent() {
   return (
     <ToastProvider>
       <TooltipProvider delayDuration={200}>
-        <div className="flex h-screen w-full min-w-[900px] overflow-hidden bg-background text-foreground">
+        <div className="flex h-screen w-full min-w-0 overflow-hidden bg-background text-foreground">
           {onboarded && <NavRail view={view} onChange={changeView} />}
           <div className="flex min-w-0 flex-1 flex-col">
-            <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-8">
-              <div className="flex items-center gap-3">
+            <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 sm:flex-nowrap sm:px-8 sm:py-0">
+              <div className="flex min-w-0 items-center gap-3">
                 {!onboarded && <img src={mark} alt="" width={40} height={40} className="h-10 w-10 rounded-xl" />}
-                <div className="flex items-baseline gap-3">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
                   <span className="font-display text-base font-semibold">{en.app.name}</span>
                   <span className="text-xs text-muted-foreground">{en.app.tagline}</span>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <NetworkStatusChip
                   canViewActivity={onboarded}
                   onShowActivity={openNetworkActivity}
@@ -85,8 +85,8 @@ function AppShellContent() {
                 <DevPresetSwitch />
               </div>
             </header>
-            <main className="flex flex-1 flex-col overflow-auto p-8">
-              <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col">
+            <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-4 sm:p-8">
+              <div className="mx-auto flex min-h-0 w-full min-w-0 max-w-[1400px] flex-1 flex-col">
                 {!onboarded ? (
                   <FirstRunWizard
                     onComplete={(p, m) => {

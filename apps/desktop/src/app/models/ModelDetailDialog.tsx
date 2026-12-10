@@ -35,7 +35,7 @@ export function ModelDetailDialog({
   return (
     <Dialog open={!!rec && !!profile} onOpenChange={(o) => !o && onClose()}>
       {rec && profile && (
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[90vh] w-[calc(100vw-2rem)] min-w-0 max-w-2xl overflow-y-auto">
           {(() => {
             const { model, estimate } = rec;
             const avail = availableFor(profile, estimate);
@@ -47,32 +47,34 @@ export function ModelDetailDialog({
             ];
             return (
               <>
-                <DialogHeader className="gap-2">
+                <DialogHeader className="min-w-0 gap-2">
                   <div className="flex flex-wrap gap-1.5">
                     <FitBadge fit={estimate.fit} />
                     {rec.badges.includes("best_fit") && <Badge variant="accent">{en.badges.best_fit}</Badge>}
                     {rec.badges.includes("fastest") && <Badge variant="secondary">{en.badges.fastest}</Badge>}
                     {model.tags.includes("gated") && <Badge variant="outline">{en.views.models.gated}</Badge>}
                   </div>
-                  <DialogTitle className="font-display text-2xl">{model.name}</DialogTitle>
-                  <DialogDescription>{t.subtitle(model.family, model.params_b, model.quant)}</DialogDescription>
+                  <DialogTitle className="break-words font-display text-2xl">{model.name}</DialogTitle>
+                  <DialogDescription className="break-words">
+                    {t.subtitle(model.family, model.params_b, model.quant)}
+                  </DialogDescription>
                 </DialogHeader>
 
                 {!model.verified && (
-                  <div className="flex items-center gap-2 rounded-lg border border-fit-slow/50 bg-fit-slow/10 px-3 py-2 text-sm text-foreground">
+                  <div className="flex min-w-0 items-center gap-2 rounded-lg border border-fit-slow/50 bg-fit-slow/10 px-3 py-2 text-sm text-foreground">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-fit-slow" />
-                    {t.unverified}
+                    <span className="break-words">{t.unverified}</span>
                   </div>
                 )}
 
-                <dl className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-xl bg-muted p-4 text-sm sm:grid-cols-4">
+                <dl className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-3 rounded-xl bg-muted p-4 text-sm sm:grid-cols-4">
                   {facts.map(([k, v]) => (
-                    <div key={k} className="flex flex-col gap-0.5">
+                    <div key={k} className="flex min-w-0 flex-col gap-0.5">
                       <dt className="text-xs text-muted-foreground">{k}</dt>
-                      <dd className="font-medium text-foreground">{v}</dd>
+                      <dd className="break-words font-medium text-foreground">{v}</dd>
                     </div>
                   ))}
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex min-w-0 flex-col gap-0.5">
                     <dt className="text-xs text-muted-foreground">{t.license}</dt>
                     <dd className="flex flex-col gap-1 font-medium text-foreground">
                       <span>{model.license.id}</span>
@@ -93,10 +95,10 @@ export function ModelDetailDialog({
                   </div>
                 </dl>
 
-                <section className="flex flex-col gap-3">
-                  <div className="flex items-baseline justify-between gap-3">
+                <section className="flex min-w-0 flex-col gap-3">
+                  <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
                     <h3 className="text-sm font-semibold text-foreground">{t.memoryTitle}</h3>
-                    <span className="text-xs tabular-nums text-muted-foreground">
+                    <span className="break-words text-xs tabular-nums text-muted-foreground">
                       {t.total(formatBytes(estimate.memory_required_bytes), formatBytes(avail.bytes))}
                     </span>
                   </div>
@@ -112,7 +114,7 @@ export function ModelDetailDialog({
                   />
                 </section>
 
-                <section className="grid gap-4 sm:grid-cols-2">
+                <section className="grid min-w-0 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
                     <h3 className="text-sm font-semibold text-foreground">{t.howTitle}</h3>
                     <p className="text-sm text-muted-foreground">{describePlacement(estimate.placement)}</p>
@@ -140,7 +142,7 @@ export function ModelDetailDialog({
 
                 <RuntimeRunCard modelId={model.id} context={estimate.context} />
 
-                <DialogFooter className="gap-2">
+                <DialogFooter className="min-w-0 flex-wrap gap-2">
                   {estimate.fit === "wont_fit" ? (
                     <p className="text-sm text-muted-foreground">{t.downloadWontFit}</p>
                   ) : (

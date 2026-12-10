@@ -37,7 +37,7 @@ export function ModelCard({
       aria-label={model.name}
       onClick={onOpen}
       className={cn(
-        "flex cursor-pointer flex-col gap-4 p-5 shadow-none transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex min-w-0 cursor-pointer flex-col gap-4 p-5 shadow-none transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         rec.badges.includes("best_fit") && "border-primary",
         wontFit && "opacity-70",
       )}
@@ -67,7 +67,7 @@ export function ModelCard({
             event.stopPropagation();
             onOpen();
           }}
-          className="w-fit text-left font-display text-lg font-semibold leading-tight text-card-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="w-fit break-words text-left font-display text-lg font-semibold leading-tight text-card-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {model.name}
         </button>
@@ -86,9 +86,9 @@ export function ModelCard({
 
       <div className="flex flex-col gap-1.5 text-xs">
         {wontFit && <p className="text-sm text-muted-foreground">{noFitReason}</p>}
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 justify-between gap-2">
           <span className="shrink-0 text-muted-foreground">{avail.onGpu ? t.onGpu : t.onRam}</span>
-          <span className="text-right tabular-nums text-card-foreground">
+          <span className="min-w-0 break-words text-right tabular-nums text-card-foreground">
             {t.memoryNeeded(formatBytes(estimate.memory_required_bytes), formatBytes(avail.bytes))}
           </span>
         </div>
@@ -112,7 +112,7 @@ export function ModelCard({
         )}
       </div>
 
-      <div className="mt-auto flex items-center justify-between border-t border-border pt-3">
+      <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
         <Tooltip>
           <TooltipTrigger asChild>
             <span onClick={(e) => e.stopPropagation()}>
@@ -121,7 +121,7 @@ export function ModelCard({
           </TooltipTrigger>
           <TooltipContent className="max-w-xs">{t.license[`${licenseKind}_tip`]}</TooltipContent>
         </Tooltip>
-        <span className="text-xs text-muted-foreground">{model.license.id}</span>
+        <span className="min-w-0 break-words text-right text-xs text-muted-foreground">{model.license.id}</span>
       </div>
     </Card>
   );

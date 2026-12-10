@@ -29,13 +29,21 @@ export function MemoryBreakdownBar({
   const scale = Math.max(used, availableBytes) || 1;
   const over = used > availableBytes;
   const markerPct = (availableBytes / scale) * 100;
+  const labelPlacement = markerPct <= 35
+    ? "left-0 text-left"
+    : markerPct >= 65
+      ? "right-0 text-right"
+      : "-translate-x-1/2 text-center";
 
   return (
     <div className="flex flex-col gap-3">
       <div className="relative pt-5">
         <div
-          className="absolute top-0 -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-muted-foreground"
-          style={{ left: `${Math.min(Math.max(markerPct, 8), 92)}%` }}
+          className={cn(
+            "absolute top-0 max-w-[70%] break-words whitespace-normal text-[11px] font-medium text-muted-foreground",
+            labelPlacement,
+          )}
+          style={markerPct > 35 && markerPct < 65 ? { left: `${markerPct}%` } : undefined}
         >
           {availableLabel}
         </div>

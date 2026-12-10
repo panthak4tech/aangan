@@ -213,9 +213,9 @@ export function RuntimeRunCard({
   };
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4" aria-label="Run on this PC">
-      <div className="flex items-start justify-between gap-3">
-        <div>
+    <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-card p-4" aria-label="Run on this PC">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
           <h3 className="text-sm font-semibold text-foreground">Run on this PC</h3>
           <p className="text-xs text-muted-foreground">
             Runs only on this PC. Stops automatically when Aangan closes.
@@ -255,11 +255,11 @@ export function RuntimeRunCard({
       )}
       {endpoint && (
         <div className="flex flex-col gap-2 rounded-lg bg-muted p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <code className="break-all text-foreground">{endpoint.baseUrl}</code>
             <Button size="sm" variant="outline" onClick={() => void copy(endpoint.baseUrl)}>Copy endpoint</Button>
           </div>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-muted-foreground">API key hidden</span>
             <Button size="sm" variant="outline" onClick={() => void copy(endpoint.key)}>Copy key</Button>
           </div>

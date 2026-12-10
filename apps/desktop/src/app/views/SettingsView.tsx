@@ -73,7 +73,7 @@ function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <Card className="flex flex-col gap-3 p-5 shadow-none">
+    <Card className="flex min-w-0 flex-col gap-3 p-5 shadow-none">
       <div className="flex items-center gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
           <Icon className="h-5 w-5" />
@@ -365,7 +365,7 @@ export function SettingsView({
   }
 
   return (
-    <section className="flex max-w-2xl flex-col gap-6">
+    <section className="flex min-w-0 max-w-2xl flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-3xl font-semibold tracking-tight">{t.title}</h1>
         <p className="text-sm text-muted-foreground">{t.subtitle}</p>
