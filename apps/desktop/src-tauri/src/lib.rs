@@ -1,8 +1,11 @@
 use aangan_net::{DlState, NetGate, NetRecord, NetState, Progress};
 use aangan_types::HardwareProfile;
-use fitcalc::{Fit, Recommendation, Tunables, recommend};
+use fitcalc::{
+    Fit, ModelSelection, Recommendation, SelectOptions, Tunables, recommend, select_models,
+};
 use hwprobe::{ProbeOptions, probe};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +31,24 @@ struct SavedFile {
 struct AppPaths {
     data_dir: String,
     data_dir_exists: bool,
+}
+
+#[derive(Serialize)]
+struct ModelsView {
+    selection: ModelSelection,
+    downloads: Vec<ModelDownloadView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelDownloadView {
+    model_id: String,
+    file: String,
+    size_bytes: u64,
+    sha256: String,
+    source_host: String,
+    size_on_disk_bytes: Option<u64>,
+    path: Option<String>,
 }
 
 fn app_paths_for_existing_dir(data_dir: &Path) -> Result<AppPaths, String> {
@@ -124,6 +145,68 @@ fn recommend_models(
         context,
         &Tunables::default(),
     ))
+}
+
+#[tauri::command]
+fn list_models_view(
+    app: tauri::AppHandle,
+    profile: HardwareProfile,
+    show_all: bool,
+) -> Result<ModelsView, String> {
+    let data_dir = app_data_dir(&app)?;
+    let loaded = catalog::load_catalog(&data_dir, BUNDLED_CATALOG)?;
+    let storage = storage::storage_info(&data_dir, &loaded.catalog)?;
+    let mut downloaded_sizes = HashMap::new();
+    for file in storage.model_files {
+        if let Some(model_id) = file.model_id {
+            let current = downloaded_sizes
+                .entry(model_id)
+                .or_insert((0_u64, String::new()));
+            if file.size_bytes >= current.0 {
+                *current = (file.size_bytes, file.path);
+            }
+        }
+    }
+    let downloaded = downloaded_sizes.keys().cloned().collect::<HashSet<_>>();
+    let selection = select_models(
+        &catalog::model_specs(&loaded.catalog),
+        &profile,
+        &downloaded,
+        &SelectOptions {
+            show_all,
+            ..SelectOptions::default()
+        },
+    );
+    let downloads = selection
+        .rows
+        .iter()
+        .map(|pick| {
+            let info = catalog::model_download_info(&loaded.catalog, &pick.model_id)
+                .ok_or_else(|| format!("download metadata is missing for {}", pick.model_id))?;
+            let source_host = url::Url::parse(&info.url)
+                .map_err(|error| format!("catalog model URL is invalid: {error}"))?
+                .host_str()
+                .ok_or_else(|| "catalog model URL has no host".to_string())?
+                .to_string();
+            let (size_on_disk_bytes, path) = downloaded_sizes
+                .get(&pick.model_id)
+                .map(|(size, path)| (Some(*size), Some(path.clone())))
+                .unwrap_or((None, None));
+            Ok(ModelDownloadView {
+                model_id: pick.model_id.clone(),
+                file: info.file,
+                size_bytes: info.size_bytes,
+                sha256: info.sha256,
+                source_host,
+                size_on_disk_bytes,
+                path,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ModelsView {
+        selection,
+        downloads,
+    })
 }
 
 #[tauri::command]
@@ -607,6 +690,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .invoke_handler(tauri::generate_handler![
             scan_hardware,
             recommend_models,
+            list_models_view,
             get_catalog_info,
             set_subscribed_families,
             set_catalog_refresh_consent,

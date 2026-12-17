@@ -10,6 +10,7 @@ import type {
   CatalogRefreshResult,
   DownloadProgress,
   HardwareProfile,
+  ModelsViewData,
   NetworkActivity,
   NetworkState,
   Recommendation,
@@ -61,6 +62,34 @@ export async function recommendModels(
   }
 
   return invoke<Recommendation[]>("recommend_models", { profile, context });
+}
+
+export async function listModelsView(
+  profile: HardwareProfile,
+  showAll: boolean,
+): Promise<ModelsViewData> {
+  if (!inTauri) {
+    const recommendations = await recommendModels(profile, 4096);
+    const rows = showAll ? recommendations : recommendations.slice(0, 6);
+    return {
+      selection: {
+        rows: rows.map(({ model, estimate }) => ({
+          model_id: model.id,
+          family: model.family,
+          quant: model.quant,
+          fit: estimate.fit,
+          est_tok_s: estimate.decode_tps,
+          downloaded: false,
+          model,
+          estimate,
+        })),
+        hidden_count: recommendations.length - rows.length,
+        relaxed: false,
+      },
+      downloads: [],
+    };
+  }
+  return invoke<ModelsViewData>("list_models_view", { profile, showAll });
 }
 
 export async function getAppPaths(): Promise<AppPaths> {
@@ -187,17 +216,17 @@ export async function listenRuntimeProgress(
 }
 
 export async function startRuntime(modelId: string, ctx = 4096): Promise<RuntimeStatus> {
-  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false };
+  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
   return invoke<RuntimeStatus>("runtime_start", { modelId, ctx });
 }
 
 export async function stopRuntime(): Promise<RuntimeStatus> {
-  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false };
+  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
   return invoke<RuntimeStatus>("runtime_stop");
 }
 
 export async function getRuntimeStatus(): Promise<RuntimeStatus> {
-  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false };
+  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
   return invoke<RuntimeStatus>("runtime_status");
 }
 

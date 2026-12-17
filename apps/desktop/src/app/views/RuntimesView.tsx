@@ -143,6 +143,17 @@ export function RuntimesView({ active = true }: { active?: boolean }) {
     setNotice(null);
     try {
       const result = await installRuntime(runtime.id, runtime.version, variant);
+      const currentDefault = runtime.installed.find(
+        (item) => item.variant === variant && item.isDefault,
+      );
+      if (currentDefault && compareRuntimeVersions(runtime.version, currentDefault.version) > 0) {
+        try {
+          await setDefaultRuntime(result.runtimeId, result.version, result.variant);
+        } catch (reason) {
+          await refresh(false);
+          throw reason;
+        }
+      }
       await refresh(false);
       if (result.warning) setNotice(result.warning);
     } catch (reason) {
@@ -346,9 +357,37 @@ function RuntimeCardView({
   onRemove: (runtime: RemoveTarget) => void;
 }) {
   const selected = runtime.variants.find((variant) => variant.variant === chosen);
+  const installedForVariant = runtime.installed
+    .filter((item) => item.variant === chosen)
+    .reduce<InstalledRuntime | undefined>(
+      (newest, item) =>
+        newest === undefined || compareRuntimeVersions(item.version, newest.version) > 0
+          ? item
+          : newest,
+      undefined,
+    );
   const alreadyInstalled = runtime.installed.some(
     (item) => item.version === runtime.version && item.variant === chosen,
   );
+  const updateAvailable = Boolean(
+    !alreadyInstalled &&
+    installedForVariant &&
+    compareRuntimeVersions(runtime.version, installedForVariant.version) > 0,
+  );
+  const installedIsNewer = Boolean(
+    !alreadyInstalled &&
+    installedForVariant &&
+    compareRuntimeVersions(installedForVariant.version, runtime.version) > 0,
+  );
+  const installLabel = isInstalling
+    ? updateAvailable ? labels.updating : labels.installing
+    : updateAvailable
+      ? labels.update
+      : alreadyInstalled
+        ? labels.installedVersion
+        : installedIsNewer
+          ? labels.newerVersionInstalled
+          : labels.install;
   const progressPercent = progress && progress.total > 0
     ? Math.min(100, Math.floor((progress.done / progress.total) * 100))
     : 0;
@@ -366,12 +405,22 @@ function RuntimeCardView({
         </div>
         <Button
           onClick={onInstall}
-          disabled={!selected || isInstalling || offline || alreadyInstalled}
+          disabled={!selected || isInstalling || offline || alreadyInstalled || installedIsNewer}
           title={offline ? labels.offline : undefined}
         >
-          {isInstalling ? labels.installing : labels.install}
+          {installLabel}
         </Button>
       </div>
+      {updateAvailable && (
+        <p className="text-sm text-muted-foreground" role="status">
+          {labels.updateAvailable(runtime.version)}
+        </p>
+      )}
+      {installedIsNewer && installedForVariant && (
+        <p className="text-sm text-muted-foreground">
+          {labels.newerVersionInstalledDescription(installedForVariant.version)}
+        </p>
+      )}
 
       {recommended ? (
         <div className="rounded-xl bg-muted p-3">
@@ -526,6 +575,19 @@ function formatVariantName(variant: string): string {
   if (variant === "cpu") return "CPU";
   if (variant === "vulkan") return "Vulkan";
   return variant.toUpperCase().replace("CUDA-", "CUDA ");
+}
+
+function compareRuntimeVersions(left: string, right: string): number {
+  const leftBuild = /^b(\d+)$/.exec(left)?.[1];
+  const rightBuild = /^b(\d+)$/.exec(right)?.[1];
+  if (leftBuild !== undefined && rightBuild !== undefined) {
+    const leftNumber = Number(leftBuild);
+    const rightNumber = Number(rightBuild);
+    if (Number.isSafeInteger(leftNumber) && Number.isSafeInteger(rightNumber)) {
+      return leftNumber - rightNumber;
+    }
+  }
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function variantDescription(variant: RuntimeVariant, labels: typeof en.views.runtimes): string {

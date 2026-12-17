@@ -2,11 +2,13 @@ mod catalog;
 mod estimate;
 mod model;
 mod recommend;
+mod select;
 
 pub use catalog::{builtin_catalog, parse_catalog};
 pub use estimate::{estimate, kv_cache_bytes, Confidence, Estimate, Fit, Placement, Tunables};
 pub use model::{License, ModelSpec};
 pub use recommend::{recommend, Recommendation};
+pub use select::{select_models, ModelPick, ModelSelection, SelectOptions};
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import packageMetadata from "../../package.json";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -23,6 +22,7 @@ import {
   listenDownloadProgress,
   listenRuntimeLogs,
   listenRuntimeState,
+  listModelsView,
   listDownloads,
   listRuntimes,
   openModelFileFolder,
@@ -47,6 +47,8 @@ import {
 import type {
   DownloadProgress,
   HardwareProfile,
+  ModelsViewData,
+  Recommendation,
   RuntimeLogEntry,
   RuntimeStatus,
   StorageInfo,
@@ -63,6 +65,31 @@ import { FirstRunWizard } from "@/app/wizard/FirstRunWizard";
 import { TooltipProvider } from "@/components/primitives/tooltip";
 import { ToastProvider } from "@/components/ui/toast-provider";
 import { DownloadsProvider, useDownloads } from "@/downloads/useDownloads";
+
+function makeModelsView(
+  recommendations: Recommendation[],
+  options: { showAll?: boolean; downloadedIds?: Set<string>; relaxed?: boolean } = {},
+): ModelsViewData {
+  const rows = recommendations.map(({ model, estimate }) => ({
+    model_id: model.id,
+    family: model.family,
+    quant: model.quant,
+    fit: estimate.fit,
+    est_tok_s: estimate.decode_tps,
+    downloaded: options.downloadedIds?.has(model.id) ?? false,
+    model,
+    estimate,
+  }));
+  const visible = options.showAll === false ? rows.slice(0, 6) : rows;
+  return {
+    selection: {
+      rows: visible,
+      hidden_count: rows.length - visible.length,
+      relaxed: options.relaxed ?? false,
+    },
+    downloads: [],
+  };
+}
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openPath: vi.fn(),
@@ -93,6 +120,7 @@ vi.mock("@/api/api", async () => {
     listenDownloadProgress: vi.fn(),
     listenRuntimeLogs: vi.fn(),
     listenRuntimeState: vi.fn(),
+    listModelsView: vi.fn(),
     listDownloads: vi.fn(),
     listRuntimes: vi.fn(),
     openModelFileFolder: vi.fn(),
@@ -194,6 +222,10 @@ beforeEach(() => {
   vi.mocked(getRuntimeEndpoint).mockResolvedValue(null);
   vi.mocked(getRuntimeLogs).mockResolvedValue([]);
   vi.mocked(getRuntimeStatus).mockResolvedValue(stoppedRuntime);
+  vi.mocked(listModelsView).mockImplementation(async (profile, showAll) => {
+    const recommendations = await recommendModels(profile, 4096);
+    return makeModelsView(recommendations, { showAll });
+  });
   vi.mocked(listRuntimes).mockResolvedValue({
     generatedAt: "2026-10-21T13:30:00Z",
     signatureVerified: false,
@@ -332,18 +364,40 @@ describe("ModelsView", () => {
     renderModelsView(PRESETS.desktop_3060);
 
     expect(await screen.findByText("Qwen2.5 7B Instruct")).toBeInTheDocument();
+    expect(screen.getByText(/AMD Ryzen 7 5700X.*RAM.*NVIDIA GeForce RTX 3060/)).toBeInTheDocument();
     expect(screen.getByText(en.views.models.catalogSource)).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: en.views.models.search }), {
       target: { value: "coding" },
     });
-    expect(screen.getByText("Qwen2.5 7B Instruct")).toBeInTheDocument();
+    expect(await screen.findByText("Qwen2.5 7B Instruct")).toBeInTheDocument();
     expect(screen.queryByText("Qwen2.5 0.5B Instruct")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("textbox", { name: en.views.models.search }), {
       target: { value: "no such model" },
     });
-    expect(screen.getByText(en.views.models.noMatch)).toBeInTheDocument();
+    expect(await screen.findByText(en.views.models.noMatch)).toBeInTheDocument();
     expect(recommendModels).toHaveBeenCalledWith(PRESETS.desktop_3060, 4096);
+  });
+
+  it("shows downloaded models before recommended models", async () => {
+    const recommendations = rankModels(PRESETS.desktop_3060, MODELS, 4096);
+    const target = recommendations[recommendations.length - 1];
+    vi.mocked(listModelsView).mockResolvedValue(
+      makeModelsView(recommendations, {
+        showAll: true,
+        downloadedIds: new Set([target.model.id]),
+      }),
+    );
+    renderModelsView(PRESETS.desktop_3060);
+
+    const downloadedSection = await screen.findByRole("region", {
+      name: en.views.models.downloaded,
+    });
+    expect(within(downloadedSection).getByRole("group", { name: target.model.name }))
+      .toBeInTheDocument();
+    expect(screen.getAllByRole("group")[0]).toHaveAccessibleName(target.model.name);
+    expect(within(downloadedSection).getByRole("button", { name: en.views.models.startModel }))
+      .toBeEnabled();
   });
 
   it("restores measurable progress and exposes pause and resume actions", async () => {
@@ -533,60 +587,30 @@ describe("ModelsView", () => {
     expect(within(card).queryByRole("button", { name: /Download ·/ })).not.toBeInTheDocument();
   });
 
-  it("reveals non-fitting models in a separate section with a keyboard-operable switch", async () => {
-    const recommendations = rankModels(PRESETS.desktop_3060, MODELS, 4096).map((item, index) =>
-      index === 0
-        ? {
-            ...item,
-            estimate: {
-              ...item.estimate,
-              fit: "wont_fit" as const,
-              placement: { kind: "no_fit" as const },
-              memory_required_bytes: 8 * 1024 ** 3,
-              reasons: ["reason_no_fit"],
-            },
-          }
-        : { ...item, estimate: { ...item.estimate, fit: "too_slow" as const } },
+  it("shows a relaxed notice when the selector includes slower recommendations", async () => {
+    const recommendations = rankModels(PRESETS.laptop8_cpu, MODELS, 4096).map((item) => ({
+      ...item,
+      estimate: { ...item.estimate, fit: "slow" as const },
+    }));
+    vi.mocked(listModelsView).mockResolvedValue(
+      makeModelsView(recommendations, { relaxed: true }),
     );
-    vi.mocked(recommendModels).mockResolvedValue(recommendations);
-    const { unmount } = renderModelsView(PRESETS.laptop8_cpu);
-
-    expect(await screen.findByText(en.views.models.nothingFits.title)).toBeInTheDocument();
-    expect(screen.queryByText(recommendations[0].model.name)).not.toBeInTheDocument();
-    const toggle = screen.getByRole("switch", { name: "Show models that won't fit (1)" });
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    toggle.focus();
-    await userEvent.setup().keyboard(" ");
-    await waitFor(() =>
-      expect(screen.getByText(recommendations[0].model.name)).toBeInTheDocument(),
-    );
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-    expect(window.localStorage.getItem("aangan.models.showWontFit")).toBe("true");
-    expect(screen.getByRole("heading", { name: en.views.models.wontFitTitle })).toBeInTheDocument();
-    expect(screen.getByText(/Needs .* — this PC's estimated usable system memory budget is .*\./)).toBeInTheDocument();
-
-    unmount();
     renderModelsView(PRESETS.laptop8_cpu);
-    expect(await screen.findByRole("switch", { name: "Show models that won't fit (1)" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent(en.views.models.relaxed);
+    expect(await screen.findByText(recommendations[0].model.name)).toBeInTheDocument();
   });
 
-  it("explains when every catalog model fits without adding a zero count", async () => {
-    vi.mocked(recommendModels).mockResolvedValue(
-      rankModels(PRESETS.desktop_3060, MODELS, 4096).map((item) => ({
-        ...item,
-        estimate: { ...item.estimate, fit: "good" as const },
-      })),
-    );
+  it("persists the Show all toggle and reveals every catalog model", async () => {
+    const recommendations = rankModels(PRESETS.desktop_3060, MODELS, 4096);
+    vi.mocked(recommendModels).mockResolvedValue(recommendations);
     renderModelsView(PRESETS.desktop_3060);
 
-    expect(await screen.findByText(en.views.models.everyModelFits)).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: en.views.models.showWontFit })).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
+    fireEvent.click(await screen.findByRole("button", { name: en.views.models.showAll(recommendations.length - 6) }));
+
+    expect(await screen.findByRole("heading", { name: en.views.models.otherModels })).toBeInTheDocument();
+    expect(window.localStorage.getItem("aangan.models.showAll")).toBe("true");
+    expect(listModelsView).toHaveBeenLastCalledWith(PRESETS.desktop_3060, true);
   });
 
   it("renders a retry action after recommendation failure", async () => {
@@ -601,7 +625,7 @@ describe("ModelsView", () => {
     expect(recommendModels).toHaveBeenCalledTimes(2);
   });
 
-  it("filters recommendations by subscribed families", async () => {
+  it("keeps catalog models visible when no families are subscribed", async () => {
     vi.mocked(getCatalogInfo).mockResolvedValue({
       generated_at: "2026-10-21T13:30:00Z",
       families: ["qwen2.5"],
@@ -615,8 +639,7 @@ describe("ModelsView", () => {
     );
     renderModelsView(PRESETS.desktop_3060);
 
-    expect(await screen.findByText(en.views.models.noSubscribedFamilies)).toBeInTheDocument();
-    expect(screen.queryByText("Qwen2.5 7B Instruct")).not.toBeInTheDocument();
+    expect(await screen.findByText("Qwen2.5 7B Instruct")).toBeInTheDocument();
   });
 
   it("labels catalog models that require gated access", async () => {

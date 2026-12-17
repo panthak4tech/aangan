@@ -145,6 +145,7 @@ export interface RuntimeStatus {
   state: RuntimeProcessState;
   port: number | null;
   apiKeyVisible: boolean;
+  modelId?: string | null;
 }
 
 export interface RuntimeEndpoint {
@@ -230,4 +231,36 @@ export interface Recommendation {
   estimate: Estimate;
   rank: number;
   badges: string[];
+}
+
+export interface ModelPick {
+  model_id: string;
+  family: string;
+  quant: string;
+  fit: Fit;
+  est_tok_s: number;
+  downloaded: boolean;
+  model: ModelSpec;
+  estimate: Estimate;
+}
+
+export interface ModelSelection {
+  rows: ModelPick[];
+  hidden_count: number;
+  relaxed: boolean;
+}
+
+export interface ModelDownloadView {
+  modelId: string;
+  file: string;
+  sizeBytes: number;
+  sha256: string;
+  sourceHost: string;
+  sizeOnDiskBytes: number | null;
+  path: string | null;
+}
+
+export interface ModelsViewData {
+  selection: ModelSelection;
+  downloads: ModelDownloadView[];
 }

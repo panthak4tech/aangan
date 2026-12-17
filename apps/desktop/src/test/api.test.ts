@@ -288,6 +288,22 @@ it("delegates scans and recommendations to Tauri when its runtime is present", a
   expect(invoke).toHaveBeenNthCalledWith(7, "refresh_catalog", { consentOnce: false });
 });
 
+it("requests the selected Models view from Rust", async () => {
+  Object.defineProperty(window, "__TAURI_INTERNALS__", {
+    configurable: true,
+    value: {},
+  });
+  const expected = { selection: { rows: [], hidden_count: 0, relaxed: false }, downloads: [] };
+  vi.mocked(invoke).mockResolvedValue(expected);
+  const { listModelsView } = await import("@/api/api");
+
+  await expect(listModelsView(PRESETS.desktop_3060, true)).resolves.toEqual(expected);
+  expect(invoke).toHaveBeenCalledWith("list_models_view", {
+    profile: PRESETS.desktop_3060,
+    showAll: true,
+  });
+});
+
 it("delegates network gate state and offline changes to Tauri", async () => {
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
     configurable: true,
