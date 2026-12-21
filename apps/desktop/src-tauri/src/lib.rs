@@ -1,8 +1,11 @@
 use aangan_net::{DlState, NetGate, NetRecord, NetState, Progress};
 use aangan_types::HardwareProfile;
-use fitcalc::{Fit, Recommendation, Tunables, recommend};
+use fitcalc::{
+    Fit, ModelSelection, Recommendation, SelectOptions, Tunables, recommend, select_models,
+};
 use hwprobe::{ProbeOptions, probe};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +31,106 @@ struct SavedFile {
 struct AppPaths {
     data_dir: String,
     data_dir_exists: bool,
+}
+
+#[derive(Serialize)]
+struct ModelsView {
+    selection: ModelSelection,
+    downloads: Vec<ModelDownloadView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelDownloadView {
+    model_id: String,
+    file: String,
+    size_bytes: u64,
+    sha256: String,
+    source_host: String,
+    size_on_disk_bytes: Option<u64>,
+    path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteStorageResult {
+    download_record_retired: bool,
+    warning: Option<String>,
+}
+
+fn downloaded_model_sizes(
+    catalog_data: &catalog::Catalog,
+    model_files: Vec<storage::StorageFile>,
+) -> HashMap<String, (u64, String)> {
+    let expected_sizes = catalog::model_download_infos(catalog_data)
+        .into_iter()
+        .map(|model| (model.id, model.size_bytes))
+        .collect::<HashMap<_, _>>();
+    let mut downloaded_sizes = HashMap::new();
+    for file in model_files {
+        let Some(model_id) = file.model_id else {
+            continue;
+        };
+        if expected_sizes.get(&model_id) != Some(&file.size_bytes) {
+            continue;
+        }
+        let current = downloaded_sizes
+            .entry(model_id)
+            .or_insert((0_u64, String::new()));
+        if file.size_bytes >= current.0 {
+            *current = (file.size_bytes, file.path);
+        }
+    }
+    downloaded_sizes
+}
+
+fn models_view_from_data(
+    catalog_data: &catalog::Catalog,
+    model_files: Vec<storage::StorageFile>,
+    profile: &HardwareProfile,
+    show_all: bool,
+) -> Result<ModelsView, String> {
+    let downloaded_sizes = downloaded_model_sizes(catalog_data, model_files);
+    let downloaded = downloaded_sizes.keys().cloned().collect::<HashSet<_>>();
+    let selection = select_models(
+        &catalog::model_specs(catalog_data),
+        profile,
+        &downloaded,
+        &SelectOptions {
+            show_all,
+            ..SelectOptions::default()
+        },
+    );
+    let downloads = selection
+        .rows
+        .iter()
+        .map(|pick| {
+            let info = catalog::model_download_info(catalog_data, &pick.model_id)
+                .ok_or_else(|| format!("download metadata is missing for {}", pick.model_id))?;
+            let source_host = url::Url::parse(&info.url)
+                .map_err(|error| format!("catalog model URL is invalid: {error}"))?
+                .host_str()
+                .ok_or_else(|| "catalog model URL has no host".to_string())?
+                .to_string();
+            let (size_on_disk_bytes, path) = downloaded_sizes
+                .get(&pick.model_id)
+                .map(|(size, path)| (Some(*size), Some(path.clone())))
+                .unwrap_or((None, None));
+            Ok(ModelDownloadView {
+                model_id: pick.model_id.clone(),
+                file: info.file,
+                size_bytes: info.size_bytes,
+                sha256: info.sha256,
+                source_host,
+                size_on_disk_bytes,
+                path,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ModelsView {
+        selection,
+        downloads,
+    })
 }
 
 fn app_paths_for_existing_dir(data_dir: &Path) -> Result<AppPaths, String> {
@@ -124,6 +227,22 @@ fn recommend_models(
         context,
         &Tunables::default(),
     ))
+}
+
+#[tauri::command]
+async fn list_models_view(
+    app: tauri::AppHandle,
+    profile: HardwareProfile,
+    show_all: bool,
+) -> Result<ModelsView, String> {
+    let data_dir = app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let loaded = catalog::load_catalog(&data_dir, BUNDLED_CATALOG)?;
+        let model_files = storage::model_files(&data_dir, &loaded.catalog)?.model_files;
+        models_view_from_data(&loaded.catalog, model_files, &profile, show_all)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -225,6 +344,20 @@ async fn runtime_set_default(
 }
 
 #[tauri::command]
+async fn runtime_promote_updated_default(
+    app: tauri::AppHandle,
+    expected_default: runtime::InstalledRuntimeKey,
+    updated_runtime: runtime::InstalledRuntimeKey,
+) -> Result<bool, String> {
+    let data_dir = app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime::promote_updated_default(&data_dir, &expected_default, &updated_runtime)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn runtime_start(
     supervisor: State<'_, Arc<runtime::supervisor::RuntimeSupervisor>>,
     model_id: String,
@@ -237,9 +370,10 @@ async fn runtime_start(
 #[tauri::command]
 async fn runtime_stop(
     supervisor: State<'_, Arc<runtime::supervisor::RuntimeSupervisor>>,
+    expected_session_id: Option<u64>,
 ) -> Result<runtime::supervisor::RuntimeStatus, String> {
     let supervisor = supervisor.inner().clone();
-    run_runtime_blocking(move || supervisor.stop()).await?
+    run_runtime_blocking(move || supervisor.stop(expected_session_id)).await?
 }
 
 #[tauri::command]
@@ -417,7 +551,7 @@ async fn delete_storage_file(
     manager: State<'_, downloads::DownloadManager>,
     path: String,
     model_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<DeleteStorageResult, String> {
     let requested = PathBuf::from(path);
     let (data_dir, safe) = tauri::async_runtime::spawn_blocking(move || {
         let data_dir = app_data_dir(&app)?;
@@ -440,8 +574,11 @@ async fn delete_storage_file(
     })
     .await
     .map_err(|error| error.to_string());
-    match delete_result {
-        Ok(Ok(())) => manager.finish_storage_delete(&safe, reservation.as_deref(), true)?,
+    let (download_record_retired, warning) = match delete_result {
+        Ok(Ok(warning)) => {
+            let retired = manager.finish_storage_delete(&safe, reservation.as_deref(), true)?;
+            (retired, warning)
+        }
         Ok(Err(error)) => {
             manager.finish_storage_delete(&safe, reservation.as_deref(), false)?;
             return Err(error);
@@ -450,8 +587,11 @@ async fn delete_storage_file(
             manager.finish_storage_delete(&safe, reservation.as_deref(), false)?;
             return Err(error);
         }
-    }
-    Ok(())
+    };
+    Ok(DeleteStorageResult {
+        download_record_retired,
+        warning,
+    })
 }
 
 #[tauri::command]
@@ -607,6 +747,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .invoke_handler(tauri::generate_handler![
             scan_hardware,
             recommend_models,
+            list_models_view,
             get_catalog_info,
             set_subscribed_families,
             set_catalog_refresh_consent,
@@ -617,6 +758,7 @@ pub fn run() -> Result<(), tauri::Error> {
             runtime_install,
             runtime_remove,
             runtime_set_default,
+            runtime_promote_updated_default,
             runtime_start,
             runtime_stop,
             runtime_status,
@@ -717,7 +859,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 if let Some(supervisor) =
                     window.try_state::<Arc<runtime::supervisor::RuntimeSupervisor>>()
                 {
-                    let _ = supervisor.stop();
+                    let _ = supervisor.stop(None);
                 }
                 window.app_handle().exit(0);
             }
@@ -728,10 +870,42 @@ pub fn run() -> Result<(), tauri::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_TEXT_FILE_BYTES, app_data_dir_at, app_paths_for_existing_dir, run_runtime_blocking,
-        save_text_file_blocking, validate_notices_file, validate_save_request,
+        MAX_TEXT_FILE_BYTES, app_data_dir_at, app_paths_for_existing_dir, downloaded_model_sizes,
+        run_runtime_blocking, save_text_file_blocking, validate_notices_file,
+        validate_save_request,
     };
+    use crate::{catalog, storage};
     use std::{path::Path, thread};
+
+    #[test]
+    fn only_complete_catalog_sized_files_are_listed_as_downloaded() {
+        let catalog = catalog::validate_catalog_json(
+            include_str!("../../../../catalog/models.v1.json").as_bytes(),
+        )
+        .expect("bundled catalog");
+        let model = catalog::model_download_infos(&catalog)
+            .into_iter()
+            .next()
+            .expect("catalog model");
+        let truncated = storage::StorageFile {
+            path: "truncated.gguf".into(),
+            name: model.file.clone(),
+            size_bytes: model.size_bytes.saturating_sub(1),
+            model_id: Some(model.id.clone()),
+        };
+        assert!(downloaded_model_sizes(&catalog, vec![truncated]).is_empty());
+
+        let complete = storage::StorageFile {
+            path: "complete.gguf".into(),
+            name: model.file,
+            size_bytes: model.size_bytes,
+            model_id: Some(model.id.clone()),
+        };
+        assert_eq!(
+            downloaded_model_sizes(&catalog, vec![complete]).get(&model.id),
+            Some(&(model.size_bytes, "complete.gguf".into()))
+        );
+    }
 
     #[test]
     fn runtime_operations_run_on_a_blocking_thread() {

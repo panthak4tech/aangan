@@ -288,6 +288,22 @@ it("delegates scans and recommendations to Tauri when its runtime is present", a
   expect(invoke).toHaveBeenNthCalledWith(7, "refresh_catalog", { consentOnce: false });
 });
 
+it("requests the selected Models view from Rust", async () => {
+  Object.defineProperty(window, "__TAURI_INTERNALS__", {
+    configurable: true,
+    value: {},
+  });
+  const expected = { selection: { rows: [], hidden_count: 0, relaxed: false }, downloads: [] };
+  vi.mocked(invoke).mockResolvedValue(expected);
+  const { listModelsView } = await import("@/api/api");
+
+  await expect(listModelsView(PRESETS.desktop_3060, true)).resolves.toEqual(expected);
+  expect(invoke).toHaveBeenCalledWith("list_models_view", {
+    profile: PRESETS.desktop_3060,
+    showAll: true,
+  });
+});
+
 it("delegates network gate state and offline changes to Tauri", async () => {
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
     configurable: true,
@@ -360,8 +376,10 @@ it("routes download and storage controls through Tauri commands", async () => {
     openModelFileFolder,
     openModelFolder,
     pauseDownload,
+    promoteUpdatedRuntimeDefault,
     resumeDownload,
     setModelFolder,
+    stopRuntime,
     startDownload,
   } = await import("@/api/api");
 
@@ -374,6 +392,11 @@ it("routes download and storage controls through Tauri commands", async () => {
   await setModelFolder("C:\\models");
   await getStorageInfo();
   await deleteStorageFile("C:\\models\\model.gguf", "model");
+  await stopRuntime(42);
+  await promoteUpdatedRuntimeDefault(
+    { runtimeId: "llama.cpp", version: "b12867", variant: "cuda-12.4" },
+    { runtimeId: "llama.cpp", version: "b13050", variant: "cuda-12.4" },
+  );
   await openModelFolder();
   await openModelFileFolder("C:\\models\\model.gguf");
 
@@ -396,8 +419,21 @@ it("routes download and storage controls through Tauri commands", async () => {
     path: "C:\\models\\model.gguf",
     modelId: "model",
   });
-  expect(invoke).toHaveBeenNthCalledWith(9, "open_model_folder");
-  expect(invoke).toHaveBeenNthCalledWith(10, "open_model_file_folder", {
+  expect(invoke).toHaveBeenNthCalledWith(9, "runtime_stop", { expectedSessionId: 42 });
+  expect(invoke).toHaveBeenNthCalledWith(10, "runtime_promote_updated_default", {
+    expectedDefault: {
+      runtimeId: "llama.cpp",
+      version: "b12867",
+      variant: "cuda-12.4",
+    },
+    updatedRuntime: {
+      runtimeId: "llama.cpp",
+      version: "b13050",
+      variant: "cuda-12.4",
+    },
+  });
+  expect(invoke).toHaveBeenNthCalledWith(11, "open_model_folder");
+  expect(invoke).toHaveBeenNthCalledWith(12, "open_model_file_folder", {
     path: "C:\\models\\model.gguf",
   });
 });

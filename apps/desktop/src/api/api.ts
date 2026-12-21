@@ -8,14 +8,17 @@ import type {
   AppPaths,
   CatalogInfo,
   CatalogRefreshResult,
+  DeleteStorageResult,
   DownloadProgress,
   HardwareProfile,
+  ModelsViewData,
   NetworkActivity,
   NetworkState,
   Recommendation,
   RuntimeCatalog,
   RuntimeEndpoint,
   RuntimeInstallResult,
+  RuntimeKey,
   RuntimeLogEntry,
   RuntimeStatus,
   StorageInfo,
@@ -61,6 +64,34 @@ export async function recommendModels(
   }
 
   return invoke<Recommendation[]>("recommend_models", { profile, context });
+}
+
+export async function listModelsView(
+  profile: HardwareProfile,
+  showAll: boolean,
+): Promise<ModelsViewData> {
+  if (!inTauri) {
+    const recommendations = await recommendModels(profile, 4096);
+    const rows = showAll ? recommendations : recommendations.slice(0, 6);
+    return {
+      selection: {
+        rows: rows.map(({ model, estimate }) => ({
+          model_id: model.id,
+          family: model.family,
+          quant: model.quant,
+          fit: estimate.fit,
+          est_tok_s: estimate.decode_tps,
+          downloaded: false,
+          model,
+          estimate,
+        })),
+        hidden_count: recommendations.length - rows.length,
+        relaxed: false,
+      },
+      downloads: [],
+    };
+  }
+  return invoke<ModelsViewData>("list_models_view", { profile, showAll });
 }
 
 export async function getAppPaths(): Promise<AppPaths> {
@@ -179,6 +210,16 @@ export async function setDefaultRuntime(
   return invoke<void>("runtime_set_default", { runtimeId, version, variant });
 }
 
+export async function promoteUpdatedRuntimeDefault(
+  expectedDefault: RuntimeKey,
+  updatedRuntime: RuntimeKey,
+): Promise<boolean> {
+  return invoke<boolean>("runtime_promote_updated_default", {
+    expectedDefault,
+    updatedRuntime,
+  });
+}
+
 export async function listenRuntimeProgress(
   onProgress: (progress: DownloadProgress) => void,
 ): Promise<UnlistenFn> {
@@ -187,17 +228,17 @@ export async function listenRuntimeProgress(
 }
 
 export async function startRuntime(modelId: string, ctx = 4096): Promise<RuntimeStatus> {
-  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false };
+  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
   return invoke<RuntimeStatus>("runtime_start", { modelId, ctx });
 }
 
-export async function stopRuntime(): Promise<RuntimeStatus> {
-  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false };
-  return invoke<RuntimeStatus>("runtime_stop");
+export async function stopRuntime(expectedSessionId?: number): Promise<RuntimeStatus> {
+  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
+  return invoke<RuntimeStatus>("runtime_stop", { expectedSessionId: expectedSessionId ?? null });
 }
 
 export async function getRuntimeStatus(): Promise<RuntimeStatus> {
-  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false };
+  if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
   return invoke<RuntimeStatus>("runtime_status");
 }
 
@@ -292,9 +333,9 @@ export async function getStorageInfo(): Promise<StorageInfo> {
 export async function deleteStorageFile(
   path: string,
   modelId: string | null,
-): Promise<void> {
+): Promise<DeleteStorageResult> {
   if (!inTauri) throw new Error("Model storage is available only in the desktop app.");
-  return invoke<void>("delete_storage_file", { path, modelId });
+  return invoke<DeleteStorageResult>("delete_storage_file", { path, modelId });
 }
 
 export async function openModelFileFolder(path: string): Promise<void> {

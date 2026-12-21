@@ -29,6 +29,13 @@ pub struct StorageInfo {
     pub total_bytes: u64,
 }
 
+pub struct ModelFiles {
+    pub model_folder: String,
+    pub model_files: Vec<StorageFile>,
+    pub incomplete_downloads: Vec<StorageFile>,
+    pub total_bytes: u64,
+}
+
 pub fn default_model_folder(data_dir: &Path) -> PathBuf {
     data_dir.join("models")
 }
@@ -140,6 +147,37 @@ fn is_single_path_component(value: &str) -> bool {
 }
 
 pub fn storage_info(data_dir: &Path, catalog_data: &Catalog) -> Result<StorageInfo, String> {
+    let model_files = model_files(data_dir, catalog_data)?;
+    let catalog_cache = catalog::cache_path(data_dir);
+    let catalog_cache_bytes = match fs::metadata(&catalog_cache) {
+        Ok(metadata) if metadata.is_file() => metadata.len(),
+        Ok(_) => {
+            return Err("the catalog cache path is not a file".into());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            return Err(format!("could not inspect the catalog cache: {error}"));
+        }
+    };
+    let runtime_installs = crate::runtime::storage_entries(data_dir)?;
+    let runtime_bytes = runtime_installs.iter().fold(0_u64, |total, runtime| {
+        total.saturating_add(runtime.size_bytes)
+    });
+    let total_bytes = model_files
+        .total_bytes
+        .saturating_add(catalog_cache_bytes)
+        .saturating_add(runtime_bytes);
+    Ok(StorageInfo {
+        model_folder: model_files.model_folder,
+        model_files: model_files.model_files,
+        incomplete_downloads: model_files.incomplete_downloads,
+        runtime_installs,
+        catalog_cache_bytes,
+        total_bytes,
+    })
+}
+
+pub fn model_files(data_dir: &Path, catalog_data: &Catalog) -> Result<ModelFiles, String> {
     let default = default_model_folder(data_dir);
     let current = catalog::model_folder(data_dir, &default)?;
     let roots = catalog::managed_model_folders(data_dir, &default)?;
@@ -169,32 +207,12 @@ pub fn storage_info(data_dir: &Path, catalog_data: &Catalog) -> Result<StorageIn
             &mut seen_files,
         )?;
     }
-    let catalog_cache = catalog::cache_path(data_dir);
-    let catalog_cache_bytes = match fs::metadata(&catalog_cache) {
-        Ok(metadata) if metadata.is_file() => metadata.len(),
-        Ok(_) => {
-            return Err("the catalog cache path is not a file".into());
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => {
-            return Err(format!("could not inspect the catalog cache: {error}"));
-        }
-    };
-    let runtime_installs = crate::runtime::storage_entries(data_dir)?;
-    let runtime_bytes = runtime_installs.iter().fold(0_u64, |total, runtime| {
-        total.saturating_add(runtime.size_bytes)
-    });
-    total_bytes = total_bytes
-        .saturating_add(catalog_cache_bytes)
-        .saturating_add(runtime_bytes);
     model_files.sort_by(|left, right| left.path.cmp(&right.path));
     incomplete_downloads.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(StorageInfo {
+    Ok(ModelFiles {
         model_folder: current.to_string_lossy().into_owned(),
         model_files,
         incomplete_downloads,
-        runtime_installs,
-        catalog_cache_bytes,
         total_bytes,
     })
 }
@@ -345,10 +363,16 @@ pub fn safe_managed_file(data_dir: &Path, requested: &Path) -> Result<PathBuf, S
     Ok(canonical_file)
 }
 
-pub fn delete_managed_file(data_dir: &Path, requested: &Path) -> Result<(), String> {
+pub fn delete_managed_file(data_dir: &Path, requested: &Path) -> Result<Option<String>, String> {
+    delete_managed_file_with(data_dir, requested, |path| fs::remove_dir(path))
+}
+
+fn delete_managed_file_with(
+    data_dir: &Path,
+    requested: &Path,
+    remove_directory: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<Option<String>, String> {
     let path = safe_managed_file(data_dir, requested)?;
-    fs::remove_file(&path)
-        .map_err(|error| format!("could not delete {}: {error}", path.display()))?;
     let parent = path
         .parent()
         .ok_or_else(|| "could not determine the model file folder".to_string())?;
@@ -366,23 +390,25 @@ pub fn delete_managed_file(data_dir: &Path, requested: &Path) -> Result<(), Stri
             canonical_roots.push(canonical_root);
         }
     }
+    fs::remove_file(&path)
+        .map_err(|error| format!("could not delete {}: {error}", path.display()))?;
     if !canonical_roots.iter().any(|root| root.as_path() == parent) {
         let is_managed = canonical_roots.iter().any(|root| parent.starts_with(root));
         if is_managed {
-            match fs::remove_dir(parent) {
-                Ok(()) => {}
+            match remove_directory(parent) {
+                Ok(()) => return Ok(None),
                 Err(error)
                     if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
                         || error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    return Err(format!(
-                        "model file was deleted, but its empty folder could not be removed: {error}"
-                    ));
+                    return Ok(Some(format!(
+                        "Model file was deleted, but its empty folder could not be removed: {error}"
+                    )));
                 }
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn managed_file_parent(data_dir: &Path, requested: &Path) -> Result<PathBuf, String> {
@@ -425,6 +451,52 @@ mod tests {
 
         assert!(!model.exists());
         assert!(!model.parent().expect("model parent").exists());
+    }
+
+    #[test]
+    fn reports_folder_cleanup_failure_after_deleting_the_model_file() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let data_dir = temp.path().join("data");
+        let model = default_model_folder(&data_dir)
+            .join("qwen")
+            .join("model.gguf");
+        fs::create_dir_all(model.parent().expect("model parent")).expect("model directory");
+        fs::write(&model, b"model").expect("model file");
+
+        let warning = delete_managed_file_with(&data_dir, &model, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "folder is locked",
+            ))
+        })
+        .expect("file deletion should complete with a cleanup warning");
+
+        assert!(!model.exists());
+        assert!(
+            warning
+                .expect("cleanup warning")
+                .contains("Model file was deleted")
+        );
+    }
+
+    #[test]
+    fn model_file_inventory_does_not_depend_on_runtime_inventory() {
+        let catalog = catalog::validate_catalog_json(
+            include_str!("../../../../catalog/models.v1.json").as_bytes(),
+        )
+        .expect("bundled catalog");
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let data_dir = temp.path().join("data");
+        fs::create_dir_all(&data_dir).expect("data directory");
+        fs::write(data_dir.join("runtimes"), b"not a runtime directory")
+            .expect("invalid runtime inventory");
+
+        assert!(model_files(&data_dir, &catalog).is_ok());
+        assert!(
+            storage_info(&data_dir, &catalog)
+                .expect_err("storage accounting should still report runtime inventory errors")
+                .contains("runtime folder is not a regular directory")
+        );
     }
 
     #[test]

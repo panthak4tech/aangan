@@ -59,6 +59,8 @@ pub struct RuntimeStatus {
     pub state: RuntimeState,
     pub port: Option<u16>,
     pub api_key_visible: bool,
+    pub model_id: Option<String>,
+    pub session_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,6 +89,7 @@ struct RunningProcess {
 struct SupervisorState {
     state: RuntimeState,
     session_id: Option<u64>,
+    model_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -100,17 +103,20 @@ impl SupervisorState {
         Self {
             state: RuntimeState::Stopped,
             session_id: None,
+            model_id: None,
         }
     }
 
-    fn start_session(&mut self, session_id: u64) {
+    fn start_session(&mut self, session_id: u64, model_id: String) {
         self.state = RuntimeState::Starting;
         self.session_id = Some(session_id);
+        self.model_id = Some(model_id);
     }
 
     fn set_unowned(&mut self, state: RuntimeState) {
         self.state = state;
         self.session_id = None;
+        self.model_id = None;
     }
 
     fn update_session(&mut self, session_id: u64, state: RuntimeState, finished: bool) -> bool {
@@ -120,6 +126,7 @@ impl SupervisorState {
         self.state = state;
         if finished {
             self.session_id = None;
+            self.model_id = None;
         }
         true
     }
@@ -160,21 +167,33 @@ impl RuntimeSupervisor {
     }
 
     pub fn state(&self) -> RuntimeStatus {
-        let state = self
+        let (state, model_id, session_id) = self
             .inner
             .state
             .lock()
-            .map(|guard| guard.state.clone())
-            .unwrap_or(RuntimeState::Failed {
-                exit_code: None,
-                last_lines: vec!["Supervisor state is unavailable.".into()],
-            });
+            .map(|guard| {
+                (
+                    guard.state.clone(),
+                    guard.model_id.clone(),
+                    guard.session_id,
+                )
+            })
+            .unwrap_or((
+                RuntimeState::Failed {
+                    exit_code: None,
+                    last_lines: vec!["Supervisor state is unavailable.".into()],
+                },
+                None,
+                None,
+            ));
         let port = self.inner.port.lock().ok().and_then(|guard| *guard);
         let api_key_visible = matches!(state, RuntimeState::Ready);
         RuntimeStatus {
             state,
             port,
             api_key_visible,
+            model_id,
+            session_id,
         }
     }
 
@@ -341,7 +360,7 @@ impl RuntimeSupervisor {
         *port_guard = Some(port);
         drop(port_guard);
         *running = Some(process);
-        if !push_starting_state(&self.inner, session_id) {
+        if !push_starting_state(&self.inner, session_id, model_id.to_string()) {
             if let Some(mut process) = running.take() {
                 process.cancel_monitor.store(true, Ordering::Release);
                 let _ = terminate_child_and_reap(&mut process.child);
@@ -358,7 +377,7 @@ impl RuntimeSupervisor {
         Ok(self.state())
     }
 
-    pub fn stop(&self) -> Result<RuntimeStatus, String> {
+    pub fn stop(&self, expected_session_id: Option<u64>) -> Result<RuntimeStatus, String> {
         let lifecycle = self
             .inner
             .lifecycle
@@ -370,6 +389,9 @@ impl RuntimeSupervisor {
             .lock()
             .map_err(|_| "Supervisor process state is unavailable.")?;
         let Some(process) = running.as_mut() else {
+            if expected_session_id.is_some() {
+                return Err("The runtime session is no longer active.".into());
+            }
             drop(lifecycle);
             if let Ok(mut port) = self.inner.port.lock() {
                 *port = None;
@@ -377,8 +399,18 @@ impl RuntimeSupervisor {
             push_state(&self.inner, RuntimeState::Stopped);
             return Ok(self.state());
         };
+        if !stop_session_matches(expected_session_id, process.session_id) {
+            return Err("The runtime session changed before it could be stopped.".into());
+        }
         process.cancel_monitor.store(true, Ordering::Release);
-        push_state(&self.inner, RuntimeState::Stopping);
+        if !push_state_for_session(
+            &self.inner,
+            process.session_id,
+            RuntimeState::Stopping,
+            false,
+        ) {
+            return Err("The runtime session changed before it could be stopped.".into());
+        }
         drop(lifecycle);
 
         if let Err(error) = stop_child(&mut process.child, Duration::from_secs(5)) {
@@ -427,6 +459,10 @@ impl RuntimeSupervisor {
     }
 }
 
+fn stop_session_matches(expected_session_id: Option<u64>, current_session_id: u64) -> bool {
+    expected_session_id.is_none_or(|expected| expected == current_session_id)
+}
+
 fn push_state(inner: &SupervisorInner, state: RuntimeState) {
     let Ok(mut guard) = inner.state.lock() else {
         return;
@@ -436,11 +472,11 @@ fn push_state(inner: &SupervisorInner, state: RuntimeState) {
     emit_state(inner, state);
 }
 
-fn push_starting_state(inner: &SupervisorInner, session_id: u64) -> bool {
+fn push_starting_state(inner: &SupervisorInner, session_id: u64, model_id: String) -> bool {
     let Ok(mut guard) = inner.state.lock() else {
         return false;
     };
-    guard.start_session(session_id);
+    guard.start_session(session_id, model_id);
     drop(guard);
     emit_state(inner, RuntimeState::Starting);
     true
@@ -513,8 +549,15 @@ fn wait_for_child_exit(
 }
 
 fn emit_state(inner: &SupervisorInner, state: RuntimeState) {
+    let (model_id, session_id) = inner
+        .state
+        .lock()
+        .map(|guard| (guard.model_id.clone(), guard.session_id))
+        .unwrap_or((None, None));
     let status = RuntimeStatus {
         api_key_visible: matches!(state, RuntimeState::Ready),
+        model_id,
+        session_id,
         state,
         port: inner.port.lock().ok().and_then(|guard| *guard),
     };
@@ -775,11 +818,14 @@ fn recent_logs(inner: &SupervisorInner) -> Vec<String> {
 
 fn find_downloaded_model(data_dir: &Path, model_id: &str) -> Result<PathBuf, String> {
     let loaded = catalog::load_catalog(data_dir, crate::BUNDLED_CATALOG)?;
-    let storage = storage::storage_info(data_dir, &loaded.catalog)?;
-    storage
+    let download = catalog::model_download_info(&loaded.catalog, model_id)
+        .ok_or_else(|| "The selected model is not in the catalog.".to_string())?;
+    storage::model_files(data_dir, &loaded.catalog)?
         .model_files
         .into_iter()
-        .find(|file| file.model_id.as_deref() == Some(model_id))
+        .find(|file| {
+            file.model_id.as_deref() == Some(model_id) && file.size_bytes == download.size_bytes
+        })
         .map(|file| PathBuf::from(file.path))
         .ok_or_else(|| "The selected model is not downloaded.".into())
 }
@@ -851,7 +897,7 @@ mod tests {
     #[test]
     fn endpoint_requires_ready_state_for_the_same_session() {
         let mut state = SupervisorState::new();
-        state.start_session(1);
+        state.start_session(1, "model-a".into());
         assert!(endpoint_for_session(&state, 1, "key", Some(4242)).is_none());
 
         state.update_session(1, RuntimeState::Ready, false);
@@ -861,6 +907,30 @@ mod tests {
             .expect("ready session has an endpoint");
         assert_eq!(endpoint.base_url, "http://127.0.0.1:4242/v1");
         assert_eq!(endpoint.key, "key");
+    }
+
+    #[test]
+    fn active_model_tracks_runtime_session_and_clears_when_finished() {
+        let mut state = SupervisorState::new();
+        state.start_session(1, "model-a".into());
+        assert_eq!(state.model_id.as_deref(), Some("model-a"));
+
+        assert!(state.update_session(1, RuntimeState::Stopping, false));
+        assert_eq!(state.model_id.as_deref(), Some("model-a"));
+        assert_eq!(state.session_id, Some(1));
+
+        assert!(state.update_session(1, RuntimeState::Ready, false));
+        assert_eq!(state.model_id.as_deref(), Some("model-a"));
+
+        assert!(state.update_session(1, RuntimeState::Stopped, true));
+        assert_eq!(state.model_id, None);
+    }
+
+    #[test]
+    fn model_scoped_stop_rejects_a_replaced_session() {
+        assert!(stop_session_matches(Some(2), 2));
+        assert!(!stop_session_matches(Some(1), 2));
+        assert!(stop_session_matches(None, 2));
     }
 
     #[test]
@@ -919,9 +989,9 @@ mod tests {
     #[test]
     fn stale_session_cannot_change_replacement_state() {
         let mut state = SupervisorState::new();
-        state.start_session(1);
+        state.start_session(1, "model-a".into());
         state.set_unowned(RuntimeState::Stopped);
-        state.start_session(2);
+        state.start_session(2, "model-b".into());
 
         assert!(!state.update_session(
             1,

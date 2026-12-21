@@ -80,6 +80,11 @@ export interface StorageInfo {
   totalBytes: number;
 }
 
+export interface DeleteStorageResult {
+  downloadRecordRetired: boolean;
+  warning: string | null;
+}
+
 export interface RuntimeStorageEntry {
   runtimeId: string;
   version: string;
@@ -101,6 +106,12 @@ export interface InstalledRuntime extends RuntimeStorageEntry {
   isDefault: boolean;
 }
 
+export interface RuntimeKey {
+  runtimeId: string;
+  version: string;
+  variant: string;
+}
+
 export interface RuntimeCard {
   id: string;
   displayName: string;
@@ -118,11 +129,7 @@ export interface RuntimeCatalog {
   signatureVerified: boolean;
   warning: string | null;
   updateStatus: "updated" | "unchanged" | null;
-  defaultRuntime: {
-    runtimeId: string;
-    version: string;
-    variant: string;
-  } | null;
+  defaultRuntime: RuntimeKey | null;
   runtimes: RuntimeCard[];
 }
 
@@ -145,6 +152,8 @@ export interface RuntimeStatus {
   state: RuntimeProcessState;
   port: number | null;
   apiKeyVisible: boolean;
+  modelId?: string | null;
+  sessionId?: number | null;
 }
 
 export interface RuntimeEndpoint {
@@ -230,4 +239,36 @@ export interface Recommendation {
   estimate: Estimate;
   rank: number;
   badges: string[];
+}
+
+export interface ModelPick {
+  model_id: string;
+  family: string;
+  quant: string;
+  fit: Fit;
+  est_tok_s: number;
+  downloaded: boolean;
+  model: ModelSpec;
+  estimate: Estimate;
+}
+
+export interface ModelSelection {
+  rows: ModelPick[];
+  hidden_count: number;
+  relaxed: boolean;
+}
+
+export interface ModelDownloadView {
+  modelId: string;
+  file: string;
+  sizeBytes: number;
+  sha256: string;
+  sourceHost: string;
+  sizeOnDiskBytes: number | null;
+  path: string | null;
+}
+
+export interface ModelsViewData {
+  selection: ModelSelection;
+  downloads: ModelDownloadView[];
 }

@@ -119,6 +119,7 @@ export function SettingsView({
   const [deletingFile, setDeletingFile] = useState<StorageFile | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
   const [deletingRuntime, setDeletingRuntime] = useState<RuntimeStorageEntry | null>(null);
   const [removingRuntime, setRemovingRuntime] = useState(false);
   const [runtimeRemoveError, setRuntimeRemoveError] = useState<string | null>(null);
@@ -304,8 +305,11 @@ export function SettingsView({
     setDeleting(true);
     setDeleteError(null);
     try {
-      await deleteStorageFile(deletingFile.path, deletingFile.modelId);
-      if (deletingFile.modelId) onDownloadDeleted?.(deletingFile.modelId);
+      const result = await deleteStorageFile(deletingFile.path, deletingFile.modelId);
+      if (deletingFile.modelId && result.downloadRecordRetired) {
+        onDownloadDeleted?.(deletingFile.modelId);
+      }
+      setDeleteNotice(result.warning);
       setDeletingFile(null);
       await refreshStorageInfo();
     } catch (error) {
@@ -551,6 +555,7 @@ export function SettingsView({
             </Button>
           </div>
         )}
+        {deleteNotice && <p role="status" className="text-sm text-muted-foreground">{deleteNotice}</p>}
       </SettingsSection>
 
       <SettingsSection icon={Database} title={t.catalog.title}>
