@@ -213,6 +213,7 @@ export const en = {
         `${quant} · max context ${context.toLocaleString()} tokens · ${license}`,
       sourceHost: (host: string) => `Source: ${host}`,
       copyHash: "Copy SHA-256",
+      rowActions: (name: string) => `Actions for ${name}`,
       delete: "Delete",
       deleting: "Deleting…",
       deleteTitle: "Delete this model?",

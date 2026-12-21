@@ -1,4 +1,4 @@
-import { LayoutGrid, RefreshCw, Search } from "lucide-react";
+import { LayoutGrid, MoreHorizontal, RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   deleteStorageFile,
@@ -301,19 +301,6 @@ export function ModelsView({ profile, onOpenModel }: Props) {
             className="bg-card pl-9"
           />
         </div>
-        <Button
-          variant="outline"
-          aria-expanded={showAll}
-          onClick={() => {
-            const next = !showAll;
-            window.localStorage.setItem(SHOW_ALL_KEY, String(next));
-            setShowAll(next);
-          }}
-        >
-          {showAll
-            ? t.showRecommendedOnly
-            : t.showAll(viewData?.selection.hidden_count ?? 0)}
-        </Button>
       </div>
 
       {error && (
@@ -411,6 +398,24 @@ export function ModelsView({ profile, onOpenModel }: Props) {
         </ModelSection>
       )}
 
+      {viewData && !query.trim() && (
+        <div className="flex justify-end">
+          <Button
+            variant="outline"
+            aria-expanded={showAll}
+            onClick={() => {
+              const next = !showAll;
+              window.localStorage.setItem(SHOW_ALL_KEY, String(next));
+              setShowAll(next);
+            }}
+          >
+            {showAll
+              ? t.showRecommendedOnly
+              : t.showAll(viewData.selection.hidden_count)}
+          </Button>
+        </div>
+      )}
+
       <Dialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
@@ -502,6 +507,8 @@ function ModelListRow({
 }) {
   const t = en.views.models;
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const downloaded = pick.downloaded || downloadInfo?.path !== null && downloadInfo?.path !== undefined;
   const state = runningStatus?.state.kind;
   const runningThisModel = runningStatus?.modelId === pick.model_id;
@@ -573,8 +580,60 @@ function ModelListRow({
           compact
         />
       )}
-      <details className="basis-full min-w-0 border-t border-border pt-2">
-        <summary className="w-fit cursor-pointer text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <div className="relative ml-auto">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={t.rowActions(pick.model.name)}
+          aria-expanded={actionsOpen}
+          onClick={() => setActionsOpen((open) => !open)}
+        >
+          <MoreHorizontal />
+        </Button>
+        {actionsOpen && (
+          <div
+            role="menu"
+            aria-label={t.rowActions(pick.model.name)}
+            className="absolute right-0 z-20 min-w-32 rounded-md border border-border bg-popover p-1 shadow-md"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full rounded-sm px-3 py-2 text-left text-sm text-popover-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => {
+                setDetailsOpen(true);
+                setActionsOpen(false);
+              }}
+            >
+              {t.details}
+            </button>
+            {downloaded && downloadInfo && (
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full rounded-sm px-3 py-2 text-left text-sm text-destructive hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => {
+                  onDelete(downloadInfo);
+                  setActionsOpen(false);
+                }}
+              >
+                {t.delete}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <details
+        open={detailsOpen}
+        className="basis-full min-w-0 border-t border-border pt-2"
+      >
+        <summary
+          onClick={(event) => {
+            event.preventDefault();
+            setDetailsOpen((open) => !open);
+          }}
+          className="w-fit cursor-pointer text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {t.details}
         </summary>
         <div className="mt-2 flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">

@@ -400,6 +400,25 @@ describe("ModelsView", () => {
       .toBeEnabled();
   });
 
+  it("opens model details from the row overflow menu", async () => {
+    const recommendations = rankModels(PRESETS.desktop_3060, MODELS, 4096);
+    const target = recommendations[0];
+    vi.mocked(listModelsView).mockResolvedValue(makeModelsView(recommendations, {
+      showAll: true,
+    }));
+    renderModelsView(PRESETS.desktop_3060);
+
+    const card = await screen.findByRole("group", { name: target.model.name });
+    fireEvent.click(within(card).getByRole("button", {
+      name: en.views.models.rowActions(target.model.name),
+    }));
+    fireEvent.click(within(card).getByRole("menuitem", {
+      name: en.views.models.details,
+    }));
+
+    expect(within(card).getByText(/max context/)).toBeVisible();
+  });
+
   it("restores measurable progress and exposes pause and resume actions", async () => {
     const recommendations = rankModels(PRESETS.desktop_3060, MODELS, 4096);
     const target = recommendations.find((item) => item.estimate.fit !== "wont_fit");
