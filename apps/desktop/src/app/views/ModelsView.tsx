@@ -65,6 +65,7 @@ export function ModelsView({ profile, onOpenModel }: Props) {
   const runtimeStatusEventVersion = useRef(0);
   const [deleteTarget, setDeleteTarget] = useState<ModelDownloadView | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [catalogInfo, setCatalogInfo] = useState<CatalogInfo | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -80,6 +81,7 @@ export function ModelsView({ profile, onOpenModel }: Props) {
     .map((download) => download.id)
     .sort()
     .join(",");
+  const includeAllModels = showAll || query.trim().length > 0;
 
   useEffect(() => {
     let live = true;
@@ -97,13 +99,13 @@ export function ModelsView({ profile, onOpenModel }: Props) {
     let live = true;
     setViewData(null);
     setError(null);
-    listModelsView(profile, showAll || query.trim().length > 0)
+    listModelsView(profile, includeAllModels)
       .then((data) => live && setViewData(data))
       .catch((reason: unknown) => live && setError(errorMessage(reason)));
     return () => {
       live = false;
     };
-  }, [profile, showAll, query, attempt, completedDownloads]);
+  }, [profile, includeAllModels, attempt, completedDownloads]);
 
   useEffect(() => {
     let active = true;
@@ -144,17 +146,17 @@ export function ModelsView({ profile, onOpenModel }: Props) {
       || row.model.tags.some((tag) => tag.toLowerCase().includes(search)),
     );
   }, [viewData, query]);
-  const downloadedRows = visibleRows.filter((row) =>
-    row.downloaded || downloads.byId(row.model_id)?.state.kind === "done",
-  );
-  const availableRows = visibleRows.filter((row) =>
-    !row.downloaded && downloads.byId(row.model_id)?.state.kind !== "done",
-  );
-  const recommendedRows = showAll ? availableRows.slice(0, 6) : availableRows;
-  const otherRows = showAll ? availableRows.slice(6) : [];
   const metadataById = new Map(
     viewData?.downloads.map((item) => [item.modelId, item]) ?? [],
   );
+  const isDownloaded = (row: ModelPick) =>
+    row.downloaded
+    || metadataById.get(row.model_id)?.path != null
+    || downloads.byId(row.model_id)?.state.kind === "done";
+  const downloadedRows = visibleRows.filter(isDownloaded);
+  const availableRows = visibleRows.filter((row) => !isDownloaded(row));
+  const recommendedRows = showAll ? availableRows.slice(0, 6) : availableRows;
+  const otherRows = showAll ? availableRows.slice(6) : [];
   if (!profile) return <EmptyView title={t.title} body={t.empty} icon={LayoutGrid} />;
 
   const primaryGpu = profile.gpus
@@ -195,10 +197,12 @@ export function ModelsView({ profile, onOpenModel }: Props) {
     if (!deleteTarget?.path) return;
     setDeleting(true);
     setDeleteError(null);
+    setDeleteNotice(null);
     try {
-      await deleteStorageFile(deleteTarget.path, deleteTarget.modelId);
-      downloads.forget(deleteTarget.modelId);
+      const result = await deleteStorageFile(deleteTarget.path, deleteTarget.modelId);
+      if (result.downloadRecordRetired) downloads.forget(deleteTarget.modelId);
       setDeleteTarget(null);
+      setDeleteNotice(result.warning);
       setAttempt((current) => current + 1);
     } catch (reason) {
       setDeleteError(errorMessage(reason));
@@ -289,6 +293,7 @@ export function ModelsView({ profile, onOpenModel }: Props) {
       {catalogInfo && <p className="text-xs text-muted-foreground">{t.catalogSource}</p>}
 
       {runtimeError && <p role="alert" className="text-sm text-destructive">{runtimeError}</p>}
+      {deleteNotice && <p role="status" className="text-sm text-muted-foreground">{deleteNotice}</p>}
 
       <div className="flex min-w-0 flex-wrap items-end gap-4">
         <div className="relative min-w-0 flex-1">
@@ -347,12 +352,13 @@ export function ModelsView({ profile, onOpenModel }: Props) {
             <ModelListRow
               key={pick.model_id}
               pick={pick}
+              downloaded={isDownloaded(pick)}
               downloadInfo={metadataById.get(pick.model_id)}
               profile={profile}
               runningStatus={runtimeStatus}
               runtimeWorking={runtimeWorking}
               onStart={() => void changeRuntime(() => startRuntime(pick.model_id, pick.estimate.context))}
-              onStop={() => void changeRuntime(stopRuntime)}
+              onStop={(sessionId) => void changeRuntime(() => stopRuntime(sessionId))}
               onOpen={() => onOpenModel?.(selectedRecommendation(pick))}
               onDelete={setDeleteTarget}
             />
@@ -366,12 +372,13 @@ export function ModelsView({ profile, onOpenModel }: Props) {
             <ModelListRow
               key={pick.model_id}
               pick={pick}
+              downloaded={isDownloaded(pick)}
               downloadInfo={metadataById.get(pick.model_id)}
               profile={profile}
               runningStatus={runtimeStatus}
               runtimeWorking={runtimeWorking}
               onStart={() => void changeRuntime(() => startRuntime(pick.model_id, pick.estimate.context))}
-              onStop={() => void changeRuntime(stopRuntime)}
+              onStop={(sessionId) => void changeRuntime(() => stopRuntime(sessionId))}
               onOpen={() => onOpenModel?.(selectedRecommendation(pick))}
               onDelete={setDeleteTarget}
             />
@@ -385,12 +392,13 @@ export function ModelsView({ profile, onOpenModel }: Props) {
             <ModelListRow
               key={pick.model_id}
               pick={pick}
+              downloaded={isDownloaded(pick)}
               downloadInfo={metadataById.get(pick.model_id)}
               profile={profile}
               runningStatus={runtimeStatus}
               runtimeWorking={runtimeWorking}
               onStart={() => void changeRuntime(() => startRuntime(pick.model_id, pick.estimate.context))}
-              onStop={() => void changeRuntime(stopRuntime)}
+              onStop={(sessionId) => void changeRuntime(() => stopRuntime(sessionId))}
               onOpen={() => onOpenModel?.(selectedRecommendation(pick))}
               onDelete={setDeleteTarget}
             />
@@ -431,6 +439,9 @@ export function ModelsView({ profile, onOpenModel }: Props) {
             <DialogDescription>
               {deleteTarget ? t.deleteDescription(deleteTarget.file) : ""}
             </DialogDescription>
+            {deleteTarget?.path && (
+              <code className="break-all text-xs text-muted-foreground">{deleteTarget.path}</code>
+            )}
           </DialogHeader>
           {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
           <DialogFooter>
@@ -486,6 +497,7 @@ function ModelSection({ title, children }: { title: string; children: ReactNode 
 
 function ModelListRow({
   pick,
+  downloaded,
   downloadInfo,
   profile,
   runningStatus,
@@ -496,12 +508,13 @@ function ModelListRow({
   onDelete,
 }: {
   pick: ModelPick;
+  downloaded: boolean;
   downloadInfo: ModelDownloadView | undefined;
   profile: HardwareProfile;
   runningStatus: RuntimeStatus | null;
   runtimeWorking: boolean;
   onStart: () => void;
-  onStop: () => void;
+  onStop: (sessionId: number) => void;
   onOpen: () => void;
   onDelete: (info: ModelDownloadView) => void;
 }) {
@@ -509,8 +522,8 @@ function ModelListRow({
   const [copyError, setCopyError] = useState<string | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const downloaded = pick.downloaded || downloadInfo?.path !== null && downloadInfo?.path !== undefined;
   const state = runningStatus?.state.kind;
+  const sessionId = runningStatus?.sessionId;
   const runningThisModel = runningStatus?.modelId === pick.model_id;
   const anotherModelRunning = Boolean(
     state && ["starting", "ready", "stopping"].includes(state) && !runningThisModel,
@@ -557,15 +570,27 @@ function ModelListRow({
       )}
       {downloaded ? (
         runningThisModel && state === "ready" ? (
-          <Button size="sm" onClick={onStop} disabled={runtimeWorking}>{t.stopModel}</Button>
+          <Button
+            size="sm"
+            onClick={() => sessionId != null && onStop(sessionId)}
+            disabled={runtimeWorking || sessionId == null}
+          >
+            {t.stopModel}
+          </Button>
         ) : anotherModelRunning ? (
           <Button size="sm" disabled>{t.anotherModelRunning}</Button>
         ) : state === "starting" && runningThisModel ? (
           <Button size="sm" disabled>{t.startingModel}</Button>
         ) : state === "stopping" && runningThisModel ? (
-          <Button size="sm" disabled>{t.stoppingModel}</Button>
+          <Button
+            size="sm"
+            onClick={() => sessionId != null && onStop(sessionId)}
+            disabled={runtimeWorking || sessionId == null}
+          >
+            {t.retryStop}
+          </Button>
         ) : (
-          <Button size="sm" onClick={onStart} disabled={runtimeWorking || state === null}>
+          <Button size="sm" onClick={onStart} disabled={runtimeWorking || state == null}>
             {t.startModel}
           </Button>
         )

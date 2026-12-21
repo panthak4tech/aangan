@@ -715,7 +715,7 @@ impl DownloadManager {
         path: &Path,
         id: Option<&str>,
         deleted: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let _operation = self
             .inner
             .storage_operations
@@ -726,13 +726,18 @@ impl DownloadManager {
             .entries
             .lock()
             .map_err(|error| format!("download state is unavailable: {error}"))?;
-        if let Some(id) = id {
+        let download_record_retired = if let Some(id) = id {
             if deleted {
-                entries.remove(id);
+                entries.remove(id).is_some()
             } else if let Some(entry) = entries.get_mut(id) {
                 entry.deleting = false;
+                false
+            } else {
+                false
             }
-        }
+        } else {
+            false
+        };
         drop(entries);
         let mut reserved_paths = self
             .inner
@@ -740,7 +745,7 @@ impl DownloadManager {
             .lock()
             .map_err(|error| format!("storage operation state is unavailable: {error}"))?;
         reserved_paths.retain(|reserved| !same_managed_path(reserved, path));
-        Ok(())
+        Ok(download_record_retired)
     }
 
     fn storage_path_reserved(&self, destination: &Path) -> Result<bool, String> {
@@ -1541,14 +1546,28 @@ mod tests {
         manager.pause("model-q4").await.expect("pause download");
         wait_for(&manager, "model-q4", DlState::Paused).await;
 
+        let duplicate = directory.path().join("previous-models/model.gguf");
+        let duplicate_reservation = manager
+            .reserve_storage_delete(&duplicate)
+            .expect("reserve duplicate model deletion");
+        assert!(duplicate_reservation.is_none());
+        assert!(
+            !manager
+                .finish_storage_delete(&duplicate, None, true)
+                .expect("finish duplicate deletion")
+        );
+        assert!(manager.get("model-q4").expect("manager state").is_some());
+
         let reservation = manager
             .reserve_storage_delete(&dest)
             .expect("reserve storage deletion");
         assert_eq!(reservation.as_deref(), Some("model-q4"));
         assert!(manager.resume("model-q4").await.is_err());
-        manager
-            .finish_storage_delete(&dest, reservation.as_deref(), true)
-            .expect("finish storage deletion");
+        assert!(
+            manager
+                .finish_storage_delete(&dest, reservation.as_deref(), true)
+                .expect("finish storage deletion")
+        );
         assert!(manager.get("model-q4").expect("manager state").is_none());
         assert!(manager.start(spec).await.is_ok());
     }

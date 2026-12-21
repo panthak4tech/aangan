@@ -6,6 +6,7 @@ import {
   listRuntimes,
   listenNetworkState,
   listenRuntimeProgress,
+  promoteUpdatedRuntimeDefault,
   removeRuntime,
   setDefaultRuntime,
 } from "@/api/api";
@@ -148,7 +149,18 @@ export function RuntimesView({ active = true }: { active?: boolean }) {
       );
       if (currentDefault && compareRuntimeVersions(runtime.version, currentDefault.version) > 0) {
         try {
-          await setDefaultRuntime(result.runtimeId, result.version, result.variant);
+          await promoteUpdatedRuntimeDefault(
+            {
+              runtimeId: currentDefault.runtimeId,
+              version: currentDefault.version,
+              variant: currentDefault.variant,
+            },
+            {
+              runtimeId: result.runtimeId,
+              version: result.version,
+              variant: result.variant,
+            },
+          );
         } catch (reason) {
           await refresh(false);
           throw reason;

@@ -442,6 +442,31 @@ pub fn set_default(
     save_settings(data_dir, &settings)
 }
 
+pub fn promote_updated_default(
+    data_dir: &Path,
+    expected_default: &InstalledRuntimeKey,
+    updated_runtime: &InstalledRuntimeKey,
+) -> Result<bool, String> {
+    let _settings_lock = RUNTIME_SETTINGS_LOCK
+        .lock()
+        .map_err(|error| format!("runtime settings lock is unavailable: {error}"))?;
+    let installed = installed_runtimes(data_dir, None)?;
+    if !installed.iter().any(|runtime| {
+        runtime.runtime_id == updated_runtime.runtime_id
+            && runtime.version == updated_runtime.version
+            && runtime.variant == updated_runtime.variant
+    }) {
+        return Err("the updated runtime is not installed".into());
+    }
+    let mut settings = read_settings(data_dir)?;
+    if settings.default_runtime.as_ref() != Some(expected_default) {
+        return Ok(false);
+    }
+    settings.default_runtime = Some(updated_runtime.clone());
+    save_settings(data_dir, &settings)?;
+    Ok(true)
+}
+
 pub fn storage_entries(data_dir: &Path) -> Result<Vec<RuntimeStorageEntry>, String> {
     installed_runtimes(data_dir, None).map(|items| {
         items
@@ -1439,6 +1464,70 @@ mod tests {
         assert_eq!(
             load_settings(data.path()).unwrap().default_runtime,
             Some(first_key)
+        );
+    }
+
+    #[test]
+    fn updated_runtime_promotion_preserves_a_newer_user_default_choice() {
+        let data = tempfile::tempdir().unwrap();
+        let old_default = InstalledRuntimeKey {
+            runtime_id: "llama.cpp".into(),
+            version: "b12867".into(),
+            variant: "cuda-12.4".into(),
+        };
+        let updated = InstalledRuntimeKey {
+            runtime_id: "llama.cpp".into(),
+            version: "b13050".into(),
+            variant: "cuda-12.4".into(),
+        };
+        let user_default = InstalledRuntimeKey {
+            runtime_id: "llama.cpp".into(),
+            version: "b1234".into(),
+            variant: "cpu".into(),
+        };
+        install_record_for(
+            &data.path().join("runtimes/llama.cpp/b12867-cuda-12.4"),
+            &old_default.runtime_id,
+            &old_default.version,
+            &old_default.variant,
+        );
+        install_record_for(
+            &data.path().join("runtimes/llama.cpp/b13050-cuda-12.4"),
+            &updated.runtime_id,
+            &updated.version,
+            &updated.variant,
+        );
+        install_record_for(
+            &data.path().join("runtimes/llama.cpp/b1234-cpu"),
+            &user_default.runtime_id,
+            &user_default.version,
+            &user_default.variant,
+        );
+        save_settings(
+            data.path(),
+            &RuntimeSettings {
+                default_runtime: Some(old_default.clone()),
+            },
+        )
+        .unwrap();
+
+        assert!(promote_updated_default(data.path(), &old_default, &updated).unwrap());
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(updated.clone())
+        );
+
+        set_default(
+            data.path(),
+            &user_default.runtime_id,
+            &user_default.version,
+            &user_default.variant,
+        )
+        .unwrap();
+        assert!(!promote_updated_default(data.path(), &old_default, &updated).unwrap());
+        assert_eq!(
+            load_settings(data.path()).unwrap().default_runtime,
+            Some(user_default)
         );
     }
 

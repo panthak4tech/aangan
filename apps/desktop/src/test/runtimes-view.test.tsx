@@ -7,8 +7,8 @@ import {
   listRuntimes,
   listenNetworkState,
   listenRuntimeProgress,
+  promoteUpdatedRuntimeDefault,
   removeRuntime,
-  setDefaultRuntime,
 } from "@/api/api";
 import type { DownloadProgress, NetworkState, RuntimeCatalog, RuntimeInstallResult } from "@/api/types";
 import { en } from "@/i18n/en";
@@ -21,6 +21,7 @@ vi.mock("@/api/api", () => ({
   listRuntimes: vi.fn(),
   listenNetworkState: vi.fn(),
   listenRuntimeProgress: vi.fn(),
+  promoteUpdatedRuntimeDefault: vi.fn(),
   removeRuntime: vi.fn(),
   setDefaultRuntime: vi.fn(),
 }));
@@ -132,7 +133,63 @@ describe("RuntimesView", () => {
 
     await waitFor(() => {
       expect(installRuntime).toHaveBeenCalledWith("llama.cpp", "b13050", "cuda-12.4");
-      expect(setDefaultRuntime).toHaveBeenCalledWith("llama.cpp", "b13050", "cuda-12.4");
+      expect(promoteUpdatedRuntimeDefault).toHaveBeenCalledWith(
+        {
+          runtimeId: "llama.cpp",
+          version: "b12867",
+          variant: "cuda-12.4",
+        },
+        {
+          runtimeId: "llama.cpp",
+          version: "b13050",
+          variant: "cuda-12.4",
+        },
+      );
+    });
+  });
+
+  it("asks the backend to conditionally promote the update after installation", async () => {
+    const withOlderInstall = structuredClone(catalog);
+    withOlderInstall.runtimes[0].version = "b13050";
+    withOlderInstall.runtimes[0].installed = [{
+      runtimeId: "llama.cpp",
+      version: "b12867",
+      variant: "cuda-12.4",
+      path: "C:\\data\\runtimes\\llama.cpp\\b12867-cuda-12.4",
+      sizeBytes: 1200,
+      isDefault: true,
+    }];
+    vi.mocked(listRuntimes).mockResolvedValue(withOlderInstall);
+    let finishInstall: ((result: RuntimeInstallResult) => void) | undefined;
+    vi.mocked(installRuntime).mockImplementationOnce(
+      () => new Promise((resolve) => { finishInstall = resolve; }),
+    );
+    vi.mocked(promoteUpdatedRuntimeDefault).mockResolvedValue(false);
+    render(<RuntimesView />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    await waitFor(() => expect(finishInstall).toBeDefined());
+    finishInstall?.({
+      runtimeId: "llama.cpp",
+      version: "b13050",
+      variant: "cuda-12.4",
+      path: "C:\\data\\runtimes\\llama.cpp\\b13050-cuda-12.4",
+      warning: null,
+    });
+
+    await waitFor(() => {
+      expect(promoteUpdatedRuntimeDefault).toHaveBeenCalledWith(
+        {
+          runtimeId: "llama.cpp",
+          version: "b12867",
+          variant: "cuda-12.4",
+        },
+        {
+          runtimeId: "llama.cpp",
+          version: "b13050",
+          variant: "cuda-12.4",
+        },
+      );
     });
   });
 

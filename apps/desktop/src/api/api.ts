@@ -8,6 +8,7 @@ import type {
   AppPaths,
   CatalogInfo,
   CatalogRefreshResult,
+  DeleteStorageResult,
   DownloadProgress,
   HardwareProfile,
   ModelsViewData,
@@ -17,6 +18,7 @@ import type {
   RuntimeCatalog,
   RuntimeEndpoint,
   RuntimeInstallResult,
+  RuntimeKey,
   RuntimeLogEntry,
   RuntimeStatus,
   StorageInfo,
@@ -208,6 +210,16 @@ export async function setDefaultRuntime(
   return invoke<void>("runtime_set_default", { runtimeId, version, variant });
 }
 
+export async function promoteUpdatedRuntimeDefault(
+  expectedDefault: RuntimeKey,
+  updatedRuntime: RuntimeKey,
+): Promise<boolean> {
+  return invoke<boolean>("runtime_promote_updated_default", {
+    expectedDefault,
+    updatedRuntime,
+  });
+}
+
 export async function listenRuntimeProgress(
   onProgress: (progress: DownloadProgress) => void,
 ): Promise<UnlistenFn> {
@@ -220,9 +232,9 @@ export async function startRuntime(modelId: string, ctx = 4096): Promise<Runtime
   return invoke<RuntimeStatus>("runtime_start", { modelId, ctx });
 }
 
-export async function stopRuntime(): Promise<RuntimeStatus> {
+export async function stopRuntime(expectedSessionId?: number): Promise<RuntimeStatus> {
   if (!inTauri) return { state: { kind: "stopped" }, port: null, apiKeyVisible: false, modelId: null };
-  return invoke<RuntimeStatus>("runtime_stop");
+  return invoke<RuntimeStatus>("runtime_stop", { expectedSessionId: expectedSessionId ?? null });
 }
 
 export async function getRuntimeStatus(): Promise<RuntimeStatus> {
@@ -321,9 +333,9 @@ export async function getStorageInfo(): Promise<StorageInfo> {
 export async function deleteStorageFile(
   path: string,
   modelId: string | null,
-): Promise<void> {
+): Promise<DeleteStorageResult> {
   if (!inTauri) throw new Error("Model storage is available only in the desktop app.");
-  return invoke<void>("delete_storage_file", { path, modelId });
+  return invoke<DeleteStorageResult>("delete_storage_file", { path, modelId });
 }
 
 export async function openModelFileFolder(path: string): Promise<void> {
