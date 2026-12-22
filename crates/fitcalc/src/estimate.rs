@@ -103,7 +103,11 @@ pub fn estimate(
     context: u32,
     tunables: &Tunables,
 ) -> Estimate {
-    let context = context.clamp(512, model.context_max.max(512));
+    let context = if model.context_max < 512 {
+        model.context_max.max(1)
+    } else {
+        context.clamp(512, model.context_max)
+    };
     let weights = model.file_size_bytes;
     let kv = kv_cache_bytes(model, context);
     let total = weights + kv + tunables.overhead_bytes;

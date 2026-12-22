@@ -154,6 +154,7 @@ export interface RuntimeStatus {
   apiKeyVisible: boolean;
   modelId?: string | null;
   sessionId?: number | null;
+  ctx?: number | null;
 }
 
 export interface RuntimeEndpoint {
@@ -202,6 +203,14 @@ export type Placement =
   | { kind: "partial_gpu"; gpu_layers: number; total_layers: number }
   | { kind: "cpu_only" }
   | { kind: "no_fit" };
+
+export interface CtxPoint {
+  ctx: number;
+  kv_bytes: number;
+  total_bytes: number;
+  fit: Fit;
+  est_tok_s: number;
+}
 
 export interface ModelSpec {
   id: string;

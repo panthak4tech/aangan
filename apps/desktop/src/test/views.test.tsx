@@ -6,6 +6,8 @@ import {
   clearRuntimeLogs,
   copyHardwareReport,
   copyRuntimeDiagnostics,
+  contextTable,
+  defaultModelContext,
   clearNetworkActivity,
   chooseModelFolder,
   deleteStorageFile,
@@ -17,6 +19,7 @@ import {
   getRuntimeEndpoint,
   getRuntimeLogs,
   getRuntimeStatus,
+  getModelContext,
   getStorageInfo,
   listenNetworkState,
   listenDownloadProgress,
@@ -29,6 +32,7 @@ import {
   openModelFolder,
   pauseDownload,
   recommendModels,
+  resolveModelContext,
   refreshCatalog,
   resetCatalog,
   openNetworkDocs,
@@ -39,6 +43,7 @@ import {
   setCatalogRefreshConsent,
   setOfflineMode,
   setModelFolder,
+  setModelContext,
   setSubscribedFamilies,
   startDownload,
   startRuntime,
@@ -104,6 +109,8 @@ vi.mock("@/api/api", async () => {
     clearRuntimeLogs: vi.fn(),
     copyHardwareReport: vi.fn(),
     copyRuntimeDiagnostics: vi.fn(),
+    contextTable: vi.fn(),
+    defaultModelContext: vi.fn(),
     clearNetworkActivity: vi.fn(),
     chooseModelFolder: vi.fn(),
     deleteStorageFile: vi.fn(),
@@ -115,6 +122,7 @@ vi.mock("@/api/api", async () => {
     getRuntimeEndpoint: vi.fn(),
     getRuntimeLogs: vi.fn(),
     getRuntimeStatus: vi.fn(),
+    getModelContext: vi.fn(),
     getStorageInfo: vi.fn(),
     listenNetworkState: vi.fn(),
     listenDownloadProgress: vi.fn(),
@@ -129,6 +137,7 @@ vi.mock("@/api/api", async () => {
     resumeDownload: vi.fn(),
     openNetworkDocs: vi.fn(),
     recommendModels: vi.fn(),
+    resolveModelContext: vi.fn(),
     refreshCatalog: vi.fn(),
     resetCatalog: vi.fn(),
     removeRuntime: vi.fn(),
@@ -137,6 +146,7 @@ vi.mock("@/api/api", async () => {
     setCatalogRefreshConsent: vi.fn(),
     setOfflineMode: vi.fn(),
     setModelFolder: vi.fn(),
+    setModelContext: vi.fn(),
     setSubscribedFamilies: vi.fn(),
     startDownload: vi.fn(),
     startRuntime: vi.fn(),
@@ -154,6 +164,21 @@ vi.mock("@/api/api", async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(contextTable).mockResolvedValue([
+    { ctx: 2048, kv_bytes: 1024 ** 2, total_bytes: 1024 ** 3, fit: "good", est_tok_s: 20 },
+    { ctx: 4096, kv_bytes: 2 * 1024 ** 2, total_bytes: 2 * 1024 ** 3, fit: "good", est_tok_s: 18 },
+  ]);
+  vi.mocked(getModelContext).mockResolvedValue(null);
+  vi.mocked(setModelContext).mockResolvedValue();
+  vi.mocked(defaultModelContext).mockImplementation((table) =>
+    table.find((point) => point.ctx === 8192)?.ctx
+      ?? table.find((point) => point.ctx === 4096)?.ctx
+      ?? table[0]?.ctx
+      ?? 2048,
+  );
+  vi.mocked(resolveModelContext).mockImplementation(async (_modelId, fallback) =>
+    fallback,
+  );
   window.localStorage.removeItem("aangan.models.showWontFit");
   const catalogInfo = {
     generated_at: "2026-10-21T13:30:00Z",
@@ -878,6 +903,167 @@ describe("ModelsView", () => {
 });
 
 describe("RuntimeRunCard", () => {
+  it("waits for context initialization before enabling Start and starts with saved context", async () => {
+    let resolveTable: ((table: Array<{ ctx: number; kv_bytes: number; total_bytes: number; fit: "good"; est_tok_s: number }>) => void) | undefined;
+    vi.mocked(contextTable).mockImplementation(() => new Promise((resolve) => {
+      resolveTable = resolve;
+    }));
+    vi.mocked(getModelContext).mockResolvedValue(2048);
+    vi.mocked(listDownloads).mockResolvedValue([{
+      id: "model",
+      state: { kind: "done" },
+      done: 1024,
+      total: 1024,
+      bytesPerSec: 0,
+      etaSecs: null,
+    }]);
+    vi.mocked(listRuntimes).mockResolvedValue({
+      generatedAt: "2026-10-21T13:30:00Z",
+      signatureVerified: false,
+      warning: null,
+      updateStatus: null,
+      defaultRuntime: {
+        runtimeId: "llama.cpp",
+        version: "1",
+        variant: "cpu",
+      },
+      runtimes: [{
+        id: "llama.cpp",
+        displayName: "llama.cpp",
+        version: "1",
+        license: "MIT",
+        homepage: "",
+        recommendedVariant: "cpu",
+        recommendationReason: "",
+        variants: [],
+        installed: [{
+          runtimeId: "llama.cpp",
+          version: "1",
+          variant: "cpu",
+          path: "runtime",
+          sizeBytes: 1,
+          isDefault: true,
+        }],
+      }],
+    });
+
+    render(
+      <DownloadsProvider>
+        <RuntimeRunCard modelId="model" context={4096} />
+      </DownloadsProvider>,
+    );
+
+    expect(await screen.findByRole("button", { name: "Start" })).toBeDisabled();
+    await act(async () => {
+      resolveTable?.([
+        { ctx: 2048, kv_bytes: 1024 ** 2, total_bytes: 1024 ** 3, fit: "good", est_tok_s: 20 },
+        { ctx: 4096, kv_bytes: 2 * 1024 ** 2, total_bytes: 2 * 1024 ** 3, fit: "good", est_tok_s: 18 },
+      ]);
+      await Promise.resolve();
+    });
+
+    const start = await screen.findByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    fireEvent.click(start);
+    await waitFor(() => expect(startRuntime).toHaveBeenCalledWith("model", 2048));
+  });
+
+  it("persists slider selection and does not offer restart for another running model", async () => {
+    vi.mocked(getModelContext).mockResolvedValue(2048);
+    vi.mocked(getRuntimeStatus).mockResolvedValue({
+      state: { kind: "ready" },
+      port: 4242,
+      apiKeyVisible: true,
+      modelId: "model-a",
+      sessionId: 7,
+      ctx: 4096,
+    });
+
+    render(
+      <DownloadsProvider>
+        <RuntimeRunCard modelId="model-b" context={4096} />
+      </DownloadsProvider>,
+    );
+
+    fireEvent.click(await screen.findByText("Advanced"));
+    const slider = await screen.findByRole("slider", { name: "Context length" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    await waitFor(() => expect(setModelContext).toHaveBeenCalledWith("model-b", 4096));
+    expect(screen.queryByRole("button", { name: "Restart to apply" })).not.toBeInTheDocument();
+  });
+
+  it("restarts the same model with the selected context after stop resolves", async () => {
+    vi.mocked(getModelContext).mockResolvedValue(8192);
+    vi.mocked(contextTable).mockResolvedValue([
+      { ctx: 2048, kv_bytes: 1024 ** 2, total_bytes: 1024 ** 3, fit: "good", est_tok_s: 20 },
+      { ctx: 4096, kv_bytes: 2 * 1024 ** 2, total_bytes: 2 * 1024 ** 3, fit: "good", est_tok_s: 18 },
+      { ctx: 8192, kv_bytes: 4 * 1024 ** 2, total_bytes: 4 * 1024 ** 3, fit: "good", est_tok_s: 16 },
+    ]);
+    vi.mocked(getRuntimeStatus).mockResolvedValue({
+      state: { kind: "ready" },
+      port: 4242,
+      apiKeyVisible: true,
+      modelId: "model",
+      sessionId: 7,
+      ctx: 4096,
+    });
+    vi.mocked(stopRuntime).mockResolvedValue({
+      state: { kind: "stopped" },
+      port: null,
+      apiKeyVisible: false,
+      modelId: null,
+      sessionId: null,
+      ctx: null,
+    });
+    vi.mocked(startRuntime).mockResolvedValue({
+      state: { kind: "starting" },
+      port: 4242,
+      apiKeyVisible: false,
+      modelId: "model",
+      sessionId: 8,
+      ctx: 8192,
+    });
+
+    render(
+      <DownloadsProvider>
+        <RuntimeRunCard modelId="model" context={4096} />
+      </DownloadsProvider>,
+    );
+
+    const restart = await screen.findByRole("button", { name: "Restart to apply" });
+    fireEvent.click(restart);
+    await waitFor(() => expect(stopRuntime).toHaveBeenCalledWith(7));
+    await waitFor(() => expect(startRuntime).toHaveBeenCalledWith("model", 8192));
+  });
+
+  it("stops before restarting the same model and does not start after stop rejects", async () => {
+    vi.mocked(getModelContext).mockResolvedValue(8192);
+    vi.mocked(contextTable).mockResolvedValue([
+      { ctx: 2048, kv_bytes: 1024 ** 2, total_bytes: 1024 ** 3, fit: "good", est_tok_s: 20 },
+      { ctx: 4096, kv_bytes: 2 * 1024 ** 2, total_bytes: 2 * 1024 ** 3, fit: "good", est_tok_s: 18 },
+      { ctx: 8192, kv_bytes: 4 * 1024 ** 2, total_bytes: 4 * 1024 ** 3, fit: "good", est_tok_s: 16 },
+    ]);
+    vi.mocked(getRuntimeStatus).mockResolvedValue({
+      state: { kind: "ready" },
+      port: 4242,
+      apiKeyVisible: true,
+      modelId: "model",
+      sessionId: 7,
+      ctx: 4096,
+    });
+    vi.mocked(stopRuntime).mockRejectedValueOnce(new Error("stop failed"));
+
+    render(
+      <DownloadsProvider>
+        <RuntimeRunCard modelId="model" context={4096} />
+      </DownloadsProvider>,
+    );
+
+    const restart = await screen.findByRole("button", { name: "Restart to apply" });
+    fireEvent.click(restart);
+    await waitFor(() => expect(stopRuntime).toHaveBeenCalledWith(7));
+    expect(startRuntime).not.toHaveBeenCalled();
+  });
   it("shows a retryable error when the runtime catalog cannot be loaded", async () => {
     vi.mocked(listRuntimes).mockRejectedValueOnce(new Error("catalog unavailable"));
     render(

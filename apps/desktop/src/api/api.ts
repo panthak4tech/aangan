@@ -8,6 +8,7 @@ import type {
   AppPaths,
   CatalogInfo,
   CatalogRefreshResult,
+  CtxPoint,
   DeleteStorageResult,
   DownloadProgress,
   HardwareProfile,
@@ -52,6 +53,53 @@ export async function scanHardware(
   }
 
   return invoke<HardwareProfile>("scan_hardware", { measureBandwidth });
+}
+
+export async function contextTable(modelId: string): Promise<CtxPoint[]> {
+  if (!inTauri) {
+    const ctxs = [2048, 4096, 8192, 16384, 32768];
+    return ctxs.map((ctx) => ({
+      ctx,
+      kv_bytes: ctx * 12288,
+      total_bytes: ctx * 12288 + 500_000_000,
+      fit: ctx <= 8192 ? "good" : ctx <= 16384 ? "slow" : "too_slow",
+      est_tok_s: ctx <= 8192 ? 18 : 10,
+    }));
+  }
+  return invoke<CtxPoint[]>("context_table", { modelId });
+}
+
+export async function getModelContext(modelId: string): Promise<number | null> {
+  if (!inTauri) return null;
+  return invoke<number | null>("get_model_context", { modelId });
+}
+
+export async function setModelContext(modelId: string, ctx: number): Promise<void> {
+  if (!inTauri) return;
+  return invoke<void>("set_model_context", { modelId, ctx });
+}
+
+export function defaultModelContext(table: CtxPoint[]): number {
+  const reference = table.find((point) => point.ctx === 2048)?.fit;
+  if (!reference) return table[0]?.ctx ?? 2048;
+  return table
+    .filter((point) => point.ctx <= 8192 && point.fit === reference)
+    .map((point) => point.ctx)
+    .reduce((largest, ctx) => Math.max(largest, ctx), 2048);
+}
+
+export async function resolveModelContext(
+  modelId: string,
+  fallbackContext: number,
+): Promise<number> {
+  const table = await contextTable(modelId);
+  const saved = await getModelContext(modelId);
+  if (saved !== null && table.some((point) => point.ctx === saved)) return saved;
+  if (table.some((point) => point.ctx === fallbackContext)) return fallbackContext;
+  const defaultCtx = defaultModelContext(table);
+  return table.some((point) => point.ctx === defaultCtx)
+    ? defaultCtx
+    : table[0]?.ctx ?? fallbackContext;
 }
 
 export async function recommendModels(

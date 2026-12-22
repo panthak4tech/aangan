@@ -1,21 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   clearRuntimeLogs,
+  contextTable,
   copyRuntimeDiagnostics,
+  defaultModelContext,
   getRuntimeEndpoint,
   getRuntimeLogs,
   getRuntimeStatus,
+  getModelContext,
   listRuntimes,
   listenRuntimeLogs,
   listenRuntimeState,
   startRuntime,
+  setModelContext,
   stopRuntime,
 } from "@/api/api";
-import type { RuntimeCatalog, RuntimeEndpoint, RuntimeLogEntry, RuntimeStatus } from "@/api/types";
+import type { CtxPoint, RuntimeCatalog, RuntimeEndpoint, RuntimeLogEntry, RuntimeStatus } from "@/api/types";
 import { Button } from "@/components/primitives/button";
 import { Progress } from "@/components/ui/display";
 import { useDownloads } from "@/downloads/useDownloads";
 import { en } from "@/i18n/en";
+import { formatBinaryBytes, formatTokens, tokensToWords } from "@/lib/format";
+import { FitBadge } from "./FitBadge";
 
 function mergeRuntimeLogs(
   current: RuntimeLogEntry[],
@@ -51,6 +57,8 @@ export function RuntimeRunCard({
   const [filter, setFilter] = useState("");
   const [paused, setPaused] = useState(false);
   const [ctx, setCtx] = useState(context);
+  const [contextPoints, setContextPoints] = useState<CtxPoint[]>([]);
+  const [contextTableState, setContextTableState] = useState<"loading" | "loaded" | "error">("loading");
   const [runtimeCatalog, setRuntimeCatalog] = useState<RuntimeCatalog | null>(null);
   const [runtimeCatalogState, setRuntimeCatalogState] = useState<"loading" | "loaded" | "error">("loading");
   const [runtimeCatalogError, setRuntimeCatalogError] = useState<string | null>(null);
@@ -118,6 +126,29 @@ export function RuntimeRunCard({
 
   useEffect(() => {
     let active = true;
+    setContextTableState("loading");
+    void Promise.all([contextTable(modelId), getModelContext(modelId)])
+      .then(([table, saved]) => {
+        if (!active) return;
+        setContextPoints(table);
+        const selected = saved && table.some((point) => point.ctx === saved)
+          ? saved
+          : defaultModelContext(table);
+        setCtx(selected);
+        setContextTableState("loaded");
+      })
+      .catch((reason: unknown) => {
+        if (!active) return;
+        setContextTableState("error");
+        setError(reason instanceof Error ? reason.message : String(reason));
+      });
+    return () => {
+      active = false;
+    };
+  }, [modelId]);
+
+  useEffect(() => {
+    let active = true;
     setRuntimeCatalogState("loading");
     setRuntimeCatalogError(null);
     void listRuntimes()
@@ -166,7 +197,8 @@ export function RuntimeRunCard({
       && runtime.version === defaultRuntime.version
       && runtime.variant === defaultRuntime.variant
   ));
-  const canStart = downloaded && hasDefaultRuntime;
+  const contextReady = contextTableState === "loaded";
+  const canStart = downloaded && hasDefaultRuntime && contextReady;
   const stateKind = status.state.kind;
 
   const start = async () => {
@@ -193,6 +225,30 @@ export function RuntimeRunCard({
     try {
       const next = await stopRuntime();
       if (statusEventVersion.current === version) {
+        statusEventVersion.current += 1;
+        setStatus(next);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const restart = async () => {
+    if (!contextReady || status.modelId !== modelId) return;
+    setWorking(true);
+    setError(null);
+    const version = statusEventVersion.current;
+    try {
+      const stopped = await stopRuntime(status.sessionId ?? undefined);
+      if (statusEventVersion.current === version) {
+        statusEventVersion.current += 1;
+        setStatus(stopped);
+      }
+      const stoppedVersion = statusEventVersion.current;
+      const next = await startRuntime(modelId, ctx);
+      if (statusEventVersion.current === stoppedVersion) {
         statusEventVersion.current += 1;
         setStatus(next);
       }
@@ -275,18 +331,62 @@ export function RuntimeRunCard({
 
       <details className="text-xs">
         <summary className="cursor-pointer text-muted-foreground">Advanced</summary>
-        <label className="mt-2 flex items-center gap-2 text-muted-foreground">
-          Context
-          <input
-            className="w-28 rounded border border-border bg-background px-2 py-1 text-foreground"
-            type="number"
-            min={128}
-            max={131072}
-            value={ctx}
-            onChange={(event) => setCtx(Number(event.target.value) || 4096)}
-          />
-        </label>
+        {contextTableState === "loading" && (
+          <p className="mt-2 text-muted-foreground">Loading context options...</p>
+        )}
+        {contextTableState === "error" && (
+          <p className="mt-2 text-destructive">Could not load context options.</p>
+        )}
+        {contextTableState === "loaded" && contextPoints.length > 0 && (() => {
+          const index = Math.max(0, contextPoints.findIndex((point) => point.ctx === ctx));
+          const point = contextPoints[index] ?? contextPoints[0];
+          return (
+            <div className="mt-3 flex min-w-0 flex-col gap-2">
+              <label className="text-sm font-medium text-foreground" htmlFor={`context-${modelId}`}>
+                Context length
+              </label>
+              <input
+                id={`context-${modelId}`}
+                className="w-full accent-primary"
+                type="range"
+                min={0}
+                max={contextPoints.length - 1}
+                step={1}
+                value={index}
+                aria-valuetext={`${formatTokens(point.ctx)} tokens`}
+                onChange={(event) => {
+                  const next = contextPoints[Number(event.target.value)];
+                  if (!next) return;
+                  setCtx(next.ctx);
+                  void setModelContext(modelId, next.ctx).catch((reason: unknown) => {
+                    setError(reason instanceof Error ? reason.message : String(reason));
+                  });
+                }}
+              />
+              <div className="flex justify-between gap-2 text-[11px] text-muted-foreground" aria-hidden="true">
+                {contextPoints.map((step, stepIndex) => (
+                  stepIndex === 0 || stepIndex === contextPoints.length - 1 || step.ctx === 4096 || step.ctx === 8192
+                    ? <span key={step.ctx}>{step.ctx >= 1024 ? `${step.ctx / 1024}k` : step.ctx}</span>
+                    : <span key={step.ctx} />
+                ))}
+              </div>
+              <p className="text-sm tabular-nums text-foreground">
+                {formatTokens(point.ctx)} tokens · about {formatTokens(tokensToWords(point.ctx))} words · KV cache about {formatBinaryBytes(point.kv_bytes)}
+              </p>
+              <FitBadge fit={point.fit} />
+              <p className="text-xs text-muted-foreground">
+                How much text the model can keep in mind at once (your messages and its replies). Longer needs more memory.
+              </p>
+            </div>
+          );
+        })()}
       </details>
+
+      {contextReady && stateKind === "ready" && status.modelId === modelId && status.ctx != null && status.ctx !== ctx && (
+        <Button variant="outline" disabled={working} onClick={() => void restart()}>
+          Restart to apply
+        </Button>
+      )}
 
       <div className="flex flex-wrap gap-2">
         {(stateKind === "stopped" || stateKind === "failed") && (

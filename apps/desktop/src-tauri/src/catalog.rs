@@ -93,6 +93,8 @@ struct AppSettings {
     model_folder: Option<PathBuf>,
     #[serde(default)]
     managed_model_folders: Vec<PathBuf>,
+    #[serde(default)]
+    model_contexts: BTreeMap<String, u32>,
 }
 
 #[derive(Debug)]
@@ -925,6 +927,22 @@ fn save_settings(data_dir: &Path, settings: &AppSettings) -> Result<(), String> 
     let bytes = serde_json::to_vec_pretty(settings)
         .map_err(|error| format!("could not encode application settings: {error}"))?;
     write_atomic(&settings_path(data_dir), &bytes, "application settings")
+}
+
+pub fn model_context(data_dir: &Path, model_id: &str) -> Result<Option<u32>, String> {
+    Ok(load_settings(data_dir)?
+        .model_contexts
+        .get(model_id)
+        .copied())
+}
+
+pub fn set_model_context(data_dir: &Path, model_id: &str, ctx: u32) -> Result<(), String> {
+    if ctx == 0 {
+        return Err("Context size must be greater than zero.".to_string());
+    }
+    let mut settings = load_settings(data_dir)?;
+    settings.model_contexts.insert(model_id.to_string(), ctx);
+    save_settings(data_dir, &settings)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
