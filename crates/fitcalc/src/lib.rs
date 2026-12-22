@@ -113,7 +113,7 @@ mod tests {
         assert!(table.iter().any(|point| point.ctx == 32_768));
 
         let default = default_ctx(&table);
-        assert!((2048..=8192).contains(&default));
+        assert_eq!(default, 8192);
     }
 
     #[test]
@@ -125,6 +125,18 @@ mod tests {
         assert_eq!(table.len(), 1);
         assert_eq!(table[0].ctx, 1024);
         assert_eq!(default_ctx(&table), 1024);
+    }
+
+    #[test]
+    fn context_table_keeps_estimates_consistent_below_512() {
+        let mut model = model();
+        model.context_max = 256;
+        let table = context_table(&model, &profile());
+
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[0].ctx, 256);
+        assert_eq!(table[0].kv_bytes, kv_cache_bytes(&model, 256));
+        assert_eq!(default_ctx(&table), 256);
     }
 
     /// Checks CPU bandwidth fit thresholds and rejection when system memory is insufficient.

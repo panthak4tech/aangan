@@ -3,6 +3,7 @@ import {
   clearRuntimeLogs,
   contextTable,
   copyRuntimeDiagnostics,
+  defaultModelContext,
   getRuntimeEndpoint,
   getRuntimeLogs,
   getRuntimeStatus,
@@ -21,15 +22,6 @@ import { useDownloads } from "@/downloads/useDownloads";
 import { en } from "@/i18n/en";
 import { formatBinaryBytes, formatTokens, tokensToWords } from "@/lib/format";
 import { FitBadge } from "./FitBadge";
-
-function defaultContext(table: CtxPoint[]): number {
-  const reference = table.find((point) => point.ctx === 2048)?.fit;
-  if (!reference) return table[0]?.ctx ?? 2048;
-  return table
-    .filter((point) => point.ctx <= 8192 && point.fit === reference)
-    .map((point) => point.ctx)
-    .reduce((largest, ctx) => Math.max(largest, ctx), 2048);
-}
 
 function mergeRuntimeLogs(
   current: RuntimeLogEntry[],
@@ -141,7 +133,7 @@ export function RuntimeRunCard({
         setContextPoints(table);
         const selected = saved && table.some((point) => point.ctx === saved)
           ? saved
-          : defaultContext(table);
+          : defaultModelContext(table);
         setCtx(selected);
         setContextTableState("loaded");
       })
@@ -205,7 +197,8 @@ export function RuntimeRunCard({
       && runtime.version === defaultRuntime.version
       && runtime.variant === defaultRuntime.variant
   ));
-  const canStart = downloaded && hasDefaultRuntime;
+  const contextReady = contextTableState === "loaded";
+  const canStart = downloaded && hasDefaultRuntime && contextReady;
   const stateKind = status.state.kind;
 
   const start = async () => {
@@ -243,11 +236,22 @@ export function RuntimeRunCard({
   };
 
   const restart = async () => {
+    if (!contextReady || status.modelId !== modelId) return;
     setWorking(true);
     setError(null);
+    const version = statusEventVersion.current;
     try {
-      await stopRuntime(status.sessionId ?? undefined);
-      await startRuntime(modelId, ctx);
+      const stopped = await stopRuntime(status.sessionId ?? undefined);
+      if (statusEventVersion.current === version) {
+        statusEventVersion.current += 1;
+        setStatus(stopped);
+      }
+      const stoppedVersion = statusEventVersion.current;
+      const next = await startRuntime(modelId, ctx);
+      if (statusEventVersion.current === stoppedVersion) {
+        statusEventVersion.current += 1;
+        setStatus(next);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -378,7 +382,7 @@ export function RuntimeRunCard({
         })()}
       </details>
 
-      {stateKind === "ready" && status.ctx != null && status.ctx !== ctx && (
+      {contextReady && stateKind === "ready" && status.modelId === modelId && status.ctx != null && status.ctx !== ctx && (
         <Button variant="outline" disabled={working} onClick={() => void restart()}>
           Restart to apply
         </Button>

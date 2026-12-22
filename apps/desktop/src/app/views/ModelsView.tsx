@@ -7,6 +7,7 @@ import {
   listModelsView,
   listenRuntimeState,
   refreshCatalog,
+  resolveModelContext,
   setCatalogRefreshConsent,
   startRuntime,
   stopRuntime,
@@ -193,6 +194,14 @@ export function ModelsView({ profile, onOpenModel }: Props) {
     }
   };
 
+  const startModel = (pick: ModelPick) =>
+    changeRuntime(async () =>
+      startRuntime(
+        pick.model_id,
+        await resolveModelContext(pick.model_id, pick.estimate.context),
+      ),
+    );
+
   const confirmDelete = async () => {
     if (!deleteTarget?.path) return;
     setDeleting(true);
@@ -357,7 +366,7 @@ export function ModelsView({ profile, onOpenModel }: Props) {
               profile={profile}
               runningStatus={runtimeStatus}
               runtimeWorking={runtimeWorking}
-              onStart={() => void changeRuntime(() => startRuntime(pick.model_id, pick.estimate.context))}
+              onStart={() => void startModel(pick)}
               onStop={(sessionId) => void changeRuntime(() => stopRuntime(sessionId))}
               onOpen={() => onOpenModel?.(selectedRecommendation(pick))}
               onDelete={setDeleteTarget}
@@ -377,7 +386,7 @@ export function ModelsView({ profile, onOpenModel }: Props) {
               profile={profile}
               runningStatus={runtimeStatus}
               runtimeWorking={runtimeWorking}
-              onStart={() => void changeRuntime(() => startRuntime(pick.model_id, pick.estimate.context))}
+              onStart={() => void startModel(pick)}
               onStop={(sessionId) => void changeRuntime(() => stopRuntime(sessionId))}
               onOpen={() => onOpenModel?.(selectedRecommendation(pick))}
               onDelete={setDeleteTarget}
@@ -397,7 +406,7 @@ export function ModelsView({ profile, onOpenModel }: Props) {
               profile={profile}
               runningStatus={runtimeStatus}
               runtimeWorking={runtimeWorking}
-              onStart={() => void changeRuntime(() => startRuntime(pick.model_id, pick.estimate.context))}
+              onStart={() => void startModel(pick)}
               onStop={(sessionId) => void changeRuntime(() => stopRuntime(sessionId))}
               onOpen={() => onOpenModel?.(selectedRecommendation(pick))}
               onDelete={setDeleteTarget}
