@@ -1,10 +1,12 @@
 mod catalog;
+mod context;
 mod estimate;
 mod model;
 mod recommend;
 mod select;
 
 pub use catalog::{builtin_catalog, parse_catalog};
+pub use context::{context_table, default_ctx, CtxPoint};
 pub use estimate::{estimate, kv_cache_bytes, Confidence, Estimate, Fit, Placement, Tunables};
 pub use model::{License, ModelSpec};
 pub use recommend::{recommend, Recommendation};
@@ -13,8 +15,8 @@ pub use select::{select_models, ModelPick, ModelSelection, SelectOptions};
 #[cfg(test)]
 mod tests {
     use super::{
-        builtin_catalog, estimate, kv_cache_bytes, recommend, Confidence, Fit, License, ModelSpec,
-        Placement, Tunables,
+        builtin_catalog, context_table, default_ctx, estimate, kv_cache_bytes, recommend,
+        Confidence, Fit, License, ModelSpec, Placement, Tunables,
     };
     use aangan_types::{
         CpuInfo, GpuInfo, GpuVendor, HardwareProfile, MemoryInfo, OsInfo, SCHEMA_VERSION,
@@ -92,6 +94,37 @@ mod tests {
             result.memory_required_bytes,
             result.weights_bytes + result.kv_cache_bytes + result.overhead_bytes
         );
+    }
+
+    #[test]
+    fn context_table_is_linear_respects_max_and_picks_default() {
+        let mut model = model();
+        model.context_max = 32_768;
+        let table = context_table(&model, &profile());
+
+        assert!(table.windows(2).all(|pair| {
+            if pair[1].ctx == pair[0].ctx * 2 {
+                pair[1].kv_bytes == pair[0].kv_bytes * 2
+            } else {
+                true
+            }
+        }));
+        assert!(table.iter().all(|point| point.ctx <= model.context_max));
+        assert!(table.iter().any(|point| point.ctx == 32_768));
+
+        let default = default_ctx(&table);
+        assert!((2048..=8192).contains(&default));
+    }
+
+    #[test]
+    fn context_table_supports_exact_max_below_two_k() {
+        let mut model = model();
+        model.context_max = 1024;
+        let table = context_table(&model, &profile());
+
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[0].ctx, 1024);
+        assert_eq!(default_ctx(&table), 1024);
     }
 
     /// Checks CPU bandwidth fit thresholds and rejection when system memory is insufficient.

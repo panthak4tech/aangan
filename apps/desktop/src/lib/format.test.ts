@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatEta, formatRate } from "./format";
+import {
+  formatBinaryBytes,
+  formatBytes,
+  formatEta,
+  formatRate,
+  formatTokens,
+  tokensToWords,
+} from "./format";
 
 describe("formatBytes", () => {
   it.each([
@@ -15,6 +22,15 @@ describe("formatBytes", () => {
     expect(formatBytes(-1)).toBe("—");
     expect(formatBytes(Number.NaN)).toBe("—");
     expect(formatBytes(Number.POSITIVE_INFINITY)).toBe("—");
+  });
+});
+
+describe("context units", () => {
+  it("formats tokens and binary memory units", () => {
+    expect(formatTokens(8192)).toBe("8,192");
+    expect(tokensToWords(8192)).toBe(6100);
+    expect(formatBinaryBytes(1024)).toBe("1.0 KiB");
+    expect(formatBinaryBytes(1024 ** 3)).toBe("1.0 GiB");
   });
 });
 

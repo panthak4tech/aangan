@@ -6,6 +6,7 @@ import {
   clearRuntimeLogs,
   copyHardwareReport,
   copyRuntimeDiagnostics,
+  contextTable,
   clearNetworkActivity,
   chooseModelFolder,
   deleteStorageFile,
@@ -17,6 +18,7 @@ import {
   getRuntimeEndpoint,
   getRuntimeLogs,
   getRuntimeStatus,
+  getModelContext,
   getStorageInfo,
   listenNetworkState,
   listenDownloadProgress,
@@ -39,6 +41,7 @@ import {
   setCatalogRefreshConsent,
   setOfflineMode,
   setModelFolder,
+  setModelContext,
   setSubscribedFamilies,
   startDownload,
   startRuntime,
@@ -104,6 +107,7 @@ vi.mock("@/api/api", async () => {
     clearRuntimeLogs: vi.fn(),
     copyHardwareReport: vi.fn(),
     copyRuntimeDiagnostics: vi.fn(),
+    contextTable: vi.fn(),
     clearNetworkActivity: vi.fn(),
     chooseModelFolder: vi.fn(),
     deleteStorageFile: vi.fn(),
@@ -115,6 +119,7 @@ vi.mock("@/api/api", async () => {
     getRuntimeEndpoint: vi.fn(),
     getRuntimeLogs: vi.fn(),
     getRuntimeStatus: vi.fn(),
+    getModelContext: vi.fn(),
     getStorageInfo: vi.fn(),
     listenNetworkState: vi.fn(),
     listenDownloadProgress: vi.fn(),
@@ -137,6 +142,7 @@ vi.mock("@/api/api", async () => {
     setCatalogRefreshConsent: vi.fn(),
     setOfflineMode: vi.fn(),
     setModelFolder: vi.fn(),
+    setModelContext: vi.fn(),
     setSubscribedFamilies: vi.fn(),
     startDownload: vi.fn(),
     startRuntime: vi.fn(),
@@ -154,6 +160,12 @@ vi.mock("@/api/api", async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(contextTable).mockResolvedValue([
+    { ctx: 2048, kv_bytes: 1024 ** 2, total_bytes: 1024 ** 3, fit: "good", est_tok_s: 20 },
+    { ctx: 4096, kv_bytes: 2 * 1024 ** 2, total_bytes: 2 * 1024 ** 3, fit: "good", est_tok_s: 18 },
+  ]);
+  vi.mocked(getModelContext).mockResolvedValue(null);
+  vi.mocked(setModelContext).mockResolvedValue();
   window.localStorage.removeItem("aangan.models.showWontFit");
   const catalogInfo = {
     generated_at: "2026-10-21T13:30:00Z",

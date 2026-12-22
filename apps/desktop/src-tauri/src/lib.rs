@@ -1,7 +1,8 @@
 use aangan_net::{DlState, NetGate, NetRecord, NetState, Progress};
 use aangan_types::HardwareProfile;
 use fitcalc::{
-    Fit, ModelSelection, Recommendation, SelectOptions, Tunables, recommend, select_models,
+    CtxPoint, Fit, ModelSelection, Recommendation, SelectOptions, Tunables, recommend,
+    select_models,
 };
 use hwprobe::{ProbeOptions, probe};
 use serde::Serialize;
@@ -212,6 +213,35 @@ async fn scan_hardware(measure_bandwidth: bool) -> Result<HardwareProfile, Strin
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn context_table(app: tauri::AppHandle, model_id: String) -> Result<Vec<CtxPoint>, String> {
+    let data_dir = app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let loaded = catalog::load_catalog(&data_dir, BUNDLED_CATALOG)?;
+        let model = catalog::model_specs(&loaded.catalog)
+            .into_iter()
+            .find(|model| model.id == model_id)
+            .ok_or_else(|| "That model is not available in the catalog.".to_string())?;
+        let profile = probe(&ProbeOptions {
+            measure_bandwidth: false,
+        })
+        .map_err(|error| error.to_string())?;
+        Ok(fitcalc::context_table(&model, &profile))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn get_model_context(app: tauri::AppHandle, model_id: String) -> Result<Option<u32>, String> {
+    catalog::model_context(&app_data_dir(&app)?, &model_id)
+}
+
+#[tauri::command]
+fn set_model_context(app: tauri::AppHandle, model_id: String, ctx: u32) -> Result<(), String> {
+    catalog::set_model_context(&app_data_dir(&app)?, &model_id, ctx)
 }
 
 #[tauri::command]
@@ -746,6 +776,9 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             scan_hardware,
+            context_table,
+            get_model_context,
+            set_model_context,
             recommend_models,
             list_models_view,
             get_catalog_info,
