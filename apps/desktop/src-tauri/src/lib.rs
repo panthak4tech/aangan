@@ -14,6 +14,7 @@ use tauri::{Emitter, Manager, State, path::BaseDirectory};
 use tauri_plugin_opener::OpenerExt;
 
 mod catalog;
+mod chat;
 mod downloads;
 mod runtime;
 mod storage;
@@ -799,6 +800,8 @@ pub fn run() -> Result<(), tauri::Error> {
             runtime_clear_logs,
             runtime_copy_diagnostics,
             runtime_endpoint,
+            chat::chat_send,
+            chat::chat_stop,
             download_model,
             download_pause,
             download_resume,
@@ -875,6 +878,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 data_dir,
             ));
             app.manage(supervisor);
+            app.manage(Arc::new(chat::ChatManager::new()));
             app.manage(gate);
             app.manage(downloads);
             #[cfg(windows)]

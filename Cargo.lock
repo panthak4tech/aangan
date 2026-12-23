@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "aangan-chat"
+version = "0.5.4"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aangan-cli"
 version = "0.5.4"
 dependencies = [
@@ -18,6 +26,7 @@ dependencies = [
 name = "aangan-desktop"
 version = "0.5.4"
 dependencies = [
+ "aangan-chat",
  "aangan-net",
  "aangan-runtime",
  "aangan-types",
@@ -51,6 +60,7 @@ dependencies = [
  "libc",
  "reqwest 0.12.28",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",
