@@ -38,6 +38,9 @@ Corporate proxy settings may affect gated downloads. Proxy variables are
 removed from llama-server processes, and loopback runtime traffic is handled
 directly by Aangan rather than through the network gate.
 
+Chat traffic is loopback-only: Aangan sends OpenAI-compatible chat requests
+only to `http://127.0.0.1:<port>` and this traffic is not internet use.
+
 The **Network access details** link in Settings opens this document in the
 system browser. That browser request happens only after the user selects the
 link and is outside Aangan's in-app network activity log.
