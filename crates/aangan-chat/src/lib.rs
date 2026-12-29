@@ -94,26 +94,33 @@ pub enum SseFrame {
 #[derive(Default)]
 pub struct SseParser {
     buffer: Vec<u8>,
+    scan_from: usize,
 }
+
+const MAX_PENDING_SSE_BYTES: usize = 1024 * 1024;
 
 impl SseParser {
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
         self.buffer.extend_from_slice(chunk);
         let mut frames = Vec::new();
 
-        while let Some(boundary) = find_event_boundary(&self.buffer) {
+        while let Some((boundary, separator_len)) =
+            find_event_boundary(&self.buffer, self.scan_from)
+        {
             let event = self.buffer[..boundary].to_vec();
-            let separator_len = if self.buffer.get(boundary..boundary + 2) == Some(b"\r\n") {
-                2
-            } else if self.buffer.get(boundary..boundary + 1) == Some(b"\n") {
-                1
-            } else {
-                2
-            };
             self.buffer.drain(..boundary + separator_len);
+            self.scan_from = 0;
             if let Some(frame) = parse_event(&event) {
                 frames.push(frame);
             }
+        }
+        self.scan_from = self.buffer.len().saturating_sub(3);
+        if self.buffer.len() > MAX_PENDING_SSE_BYTES {
+            self.buffer.clear();
+            self.scan_from = 0;
+            frames.push(SseFrame::Malformed(
+                "SSE event exceeded the 1 MiB limit.".into(),
+            ));
         }
         frames
     }
@@ -123,15 +130,21 @@ impl SseParser {
             return Vec::new();
         }
         let event = std::mem::take(&mut self.buffer);
+        self.scan_from = 0;
         parse_event(&event).into_iter().collect()
     }
 }
 
-fn find_event_boundary(buffer: &[u8]) -> Option<usize> {
-    buffer
-        .windows(2)
-        .position(|window| window == b"\r\n")
-        .or_else(|| buffer.iter().position(|byte| *byte == b'\n'))
+fn find_event_boundary(buffer: &[u8], start: usize) -> Option<(usize, usize)> {
+    for index in start..buffer.len() {
+        let remaining = &buffer[index..];
+        for separator in [b"\n\n".as_slice(), b"\n\r\n", b"\r\n\n", b"\r\n\r\n"] {
+            if remaining.starts_with(separator) {
+                return Some((index, separator.len()));
+            }
+        }
+    }
+    None
 }
 
 fn parse_event(event: &[u8]) -> Option<SseFrame> {
@@ -306,6 +319,70 @@ mod tests {
         assert!(matches!(frames[0], SseFrame::Data(_)));
         assert!(matches!(frames[1], SseFrame::Data(_)));
         assert!(matches!(frames[2], SseFrame::Malformed(_)));
+    }
+
+    #[test]
+    fn parser_accumulates_multiline_data_across_chunks() {
+        let mut parser = SseParser::default();
+        assert!(parser.push(b"data: {\"choices\":\ndata: []}").is_empty());
+        let frames = parser.push(b"\n\n");
+        assert_eq!(frames, vec![SseFrame::Data("{\"choices\":\n[]}".into())]);
+    }
+
+    #[test]
+    fn parser_handles_mixed_line_endings_independent_of_chunking() {
+        let input = b"data: {\"a\":1}\n\ndata: {\"b\":2}\r\n\r\n";
+        let expected = vec![
+            SseFrame::Data("{\"a\":1}".into()),
+            SseFrame::Data("{\"b\":2}".into()),
+        ];
+        let mut parser = SseParser::default();
+        assert_eq!(parser.push(input), expected);
+
+        for split in 0..=input.len() {
+            let mut parser = SseParser::default();
+            let mut frames = parser.push(&input[..split]);
+            frames.extend(parser.push(&input[split..]));
+            assert_eq!(frames, expected, "split at byte {split}");
+        }
+    }
+
+    #[test]
+    fn finish_handles_empty_valid_done_and_malformed_trailing_data() {
+        let mut parser = SseParser::default();
+        assert!(parser.finish().is_empty());
+        assert!(parser.finish().is_empty());
+
+        assert!(parser.push(b"data: {\"choices\":[]}").is_empty());
+        assert_eq!(
+            parser.finish(),
+            vec![SseFrame::Data("{\"choices\":[]}".into())]
+        );
+        assert!(parser.finish().is_empty());
+
+        assert!(parser.push(b"data: [DONE]").is_empty());
+        assert_eq!(parser.finish(), vec![SseFrame::Done]);
+        assert!(parser.finish().is_empty());
+
+        assert!(parser.push(b"data: {invalid").is_empty());
+        assert!(matches!(
+            parser.finish().as_slice(),
+            [SseFrame::Malformed(_)]
+        ));
+        assert!(parser.finish().is_empty());
+    }
+
+    #[test]
+    fn parser_bounds_unterminated_pending_event() {
+        let mut parser = SseParser::default();
+        assert!(parser.push(&vec![b'x'; MAX_PENDING_SSE_BYTES]).is_empty());
+        assert_eq!(
+            parser.push(b"x"),
+            vec![SseFrame::Malformed(
+                "SSE event exceeded the 1 MiB limit.".into()
+            )]
+        );
+        assert!(parser.push(b"data: [DONE]\n\n").contains(&SseFrame::Done));
     }
 
     #[test]

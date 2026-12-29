@@ -42,6 +42,7 @@ impl LoopbackClient {
         #[allow(clippy::disallowed_types)]
         let client = Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| LoopbackError::Http(error.to_string()))?;
         Ok(Self {
@@ -96,10 +97,22 @@ mod tests {
 
     #[test]
     fn rejects_non_loopback_hosts_and_schemes() {
-        assert!(LoopbackClient::new("https://127.0.0.1:43123/v1").is_err());
-        assert!(LoopbackClient::new("http://localhost:43123/v1").is_err());
-        assert!(LoopbackClient::new("http://127.0.0.2:43123/v1").is_err());
-        assert!(LoopbackClient::new("http://127.0.0.1/v1").is_err());
+        for value in [
+            "not a URL",
+            "https://127.0.0.1:43123/v1",
+            "http://localhost:43123/v1",
+            "http://127.0.0.2:43123/v1",
+            "http://127.0.0.1/v1",
+            "http://user@127.0.0.1:43123/v1",
+            "http://user:pass@127.0.0.1:43123/v1",
+            "http://127.0.0.1:43123/v1?redirect=https://example.com",
+            "http://127.0.0.1:43123/v1#fragment",
+        ] {
+            assert!(
+                LoopbackClient::new(value).is_err(),
+                "expected rejection for {value}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -197,5 +210,36 @@ mod tests {
         let body = response.text().await.unwrap();
         assert!(body.to_lowercase().contains("context"));
         mock.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_redirects() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let target_task =
+            tokio::spawn(async move { timeout(Duration::from_millis(300), target.accept()).await });
+
+        let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirector.local_addr().unwrap();
+        let redirect_task = tokio::spawn(async move {
+            let (mut socket, _) = redirector.accept().await.unwrap();
+            let mut request = vec![0_u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                target_addr.port()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let client =
+            LoopbackClient::new(&format!("http://127.0.0.1:{}/v1", redirect_addr.port())).unwrap();
+        let response = client
+            .post_json("chat/completions", "test-key", &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        redirect_task.await.unwrap();
+        assert!(target_task.await.unwrap().is_err());
     }
 }
