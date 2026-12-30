@@ -1,13 +1,15 @@
+use aangan_chat::store::{ChatStore, Conversation, ConversationSummary, MessageStatus};
 use aangan_chat::{
     ChatErrorKind, ChatEvent, ChatRequest, SseParser, build_request_body, classify_http_error,
     parse_openai_chunk,
 };
 use aangan_net::LoopbackClient;
+use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{State, ipc::Channel};
 use tokio::task::AbortHandle;
 
@@ -17,6 +19,17 @@ struct ActiveChat {
     request_id: String,
     abort_handle: AbortHandle,
     events: Arc<ChatEventSink>,
+    pending: Arc<Mutex<Option<PendingAssistant>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct PendingAssistant {
+    message_id: i64,
+    content: String,
+    prompt_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
+    gen_tok_s: Option<f64>,
 }
 
 struct ChatEventSink {
@@ -57,11 +70,19 @@ struct ActiveChatGuard {
 struct ChatRun {
     request_id: String,
     body: serde_json::Value,
+    conversation_id: Option<String>,
+    model_id: Option<String>,
+    system_prompt: Option<String>,
+    params: Value,
+    user_content: String,
     base_url: String,
     api_key: String,
     events: Arc<ChatEventSink>,
     supervisor: Arc<RuntimeSupervisor>,
     chat_manager: Arc<ChatManager>,
+    store: Arc<ChatStore>,
+    pending: Arc<Mutex<Option<PendingAssistant>>>,
+    cancelled: Arc<AtomicBool>,
     start_rx: tokio::sync::oneshot::Receiver<()>,
 }
 
@@ -94,7 +115,22 @@ impl ChatManager {
         request: ChatRequest,
         on_event: Channel<ChatEvent>,
         supervisor: &Arc<RuntimeSupervisor>,
+        store: &Arc<ChatStore>,
     ) -> Result<String, ChatEvent> {
+        let Some(user_content) = request
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == aangan_chat::ChatRole::User)
+            .map(|message| message.content.clone())
+        else {
+            let event = ChatEvent::Error {
+                kind: ChatErrorKind::BadResponse,
+                message: "A chat request must contain a user message.".into(),
+            };
+            let _ = on_event.send(event.clone());
+            return Err(event);
+        };
         let endpoint = supervisor.endpoint();
         let Some(endpoint) = endpoint else {
             let event = ChatEvent::Error {
@@ -110,8 +146,22 @@ impl ChatManager {
             self.next_request_id.fetch_add(1, Ordering::Relaxed)
         );
         let body = build_request_body(&request);
+        let conversation_id = request.conversation_id;
+        let system_prompt = request
+            .messages
+            .iter()
+            .find(|message| message.role == aangan_chat::ChatRole::System)
+            .map(|message| message.content.clone());
+        let model_id = supervisor.state().model_id;
+        let params = json!({
+            "temperature": request.temperature,
+            "max_tokens": request.max_tokens,
+        });
         let supervisor = Arc::clone(supervisor);
         let chat_manager = Arc::clone(self);
+        let store = Arc::clone(store);
+        let pending = Arc::new(Mutex::new(None));
+        let cancelled = Arc::new(AtomicBool::new(false));
         let events = Arc::new(ChatEventSink::new(move |event| {
             let _ = on_event.send(event);
         }));
@@ -120,15 +170,28 @@ impl ChatManager {
         let task = tokio::spawn(run_chat(ChatRun {
             request_id: request_id.clone(),
             body,
+            conversation_id,
+            model_id,
+            system_prompt,
+            params,
+            user_content,
             base_url: endpoint.base_url,
             api_key: endpoint.key,
             events: Arc::clone(&events),
             supervisor: Arc::clone(&supervisor),
             chat_manager,
+            store,
+            pending: Arc::clone(&pending),
+            cancelled: Arc::clone(&cancelled),
             start_rx,
         }));
-        if let Err(event) = self.begin(request_id.clone(), task.abort_handle(), Arc::clone(&events))
-        {
+        if let Err(event) = self.begin(
+            request_id.clone(),
+            task.abort_handle(),
+            Arc::clone(&events),
+            pending,
+            cancelled,
+        ) {
             task.abort();
             events.emit(event.clone());
             return Err(event);
@@ -145,6 +208,8 @@ impl ChatManager {
         request_id: String,
         abort_handle: AbortHandle,
         events: Arc<ChatEventSink>,
+        pending: Arc<Mutex<Option<PendingAssistant>>>,
+        cancelled: Arc<AtomicBool>,
     ) -> Result<(), ChatEvent> {
         let mut active = self.active.lock().map_err(|_| ChatEvent::Error {
             kind: ChatErrorKind::Other,
@@ -160,36 +225,140 @@ impl ChatManager {
             request_id,
             abort_handle,
             events,
+            pending,
+            cancelled,
         });
         Ok(())
     }
 
-    pub fn stop(&self, request_id: &str) -> Result<(), String> {
+    fn stop(&self, request_id: &str) -> Result<Option<PendingAssistant>, String> {
         let mut active = self
             .active
             .lock()
             .map_err(|_| "Chat state is unavailable.".to_string())?;
         let Some(chat) = active.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         if chat.request_id != request_id {
             return Err("The chat request is no longer active.".into());
         }
+        chat.cancelled.store(true, Ordering::Release);
+        let pending = chat
+            .pending
+            .lock()
+            .map_err(|_| "Chat state is unavailable.".to_string())?
+            .clone();
         chat.events.emit(ChatEvent::Stopped);
         chat.abort_handle.abort();
         *active = None;
-        Ok(())
+        Ok(pending)
     }
 }
 
-async fn run_chat(chat: ChatRun) {
-    if chat.start_rx.await.is_err() {
+async fn run_chat(mut chat: ChatRun) {
+    if (&mut chat.start_rx).await.is_err() {
         return;
     }
     let _guard = ActiveChatGuard {
-        request_id: chat.request_id,
-        manager: chat.chat_manager,
+        request_id: chat.request_id.clone(),
+        manager: Arc::clone(&chat.chat_manager),
     };
+    let store = Arc::clone(&chat.store);
+    let conversation_id = chat.conversation_id.clone();
+    let model_id = chat.model_id.clone();
+    let system_prompt = chat.system_prompt.clone();
+    let params = chat.params.clone();
+    let user_content = chat.user_content.clone();
+    let pending = Arc::clone(&chat.pending);
+    let cancelled = Arc::clone(&chat.cancelled);
+    let exchange = tokio::task::spawn_blocking(move || {
+        let exchange = store.begin_exchange(
+            conversation_id.as_deref(),
+            model_id.as_deref(),
+            system_prompt.as_deref(),
+            &params,
+            &user_content,
+        )?;
+        let mut pending = pending
+            .lock()
+            .map_err(|_| "Chat state is unavailable.".to_string())?;
+        if cancelled.load(Ordering::Acquire) {
+            store.finalize_assistant_message(
+                exchange.1,
+                MessageStatus::Stopped,
+                "",
+                None,
+                None,
+                None,
+            )?;
+        } else {
+            *pending = Some(PendingAssistant {
+                message_id: exchange.1,
+                content: String::new(),
+                prompt_tokens: None,
+                completion_tokens: None,
+                gen_tok_s: None,
+            });
+        }
+        Ok::<_, String>(exchange)
+    })
+    .await;
+    let (conversation_id, message_id) = match exchange {
+        Ok(Ok(exchange)) => exchange,
+        Ok(Err(error)) => {
+            chat.events.emit(ChatEvent::Error {
+                kind: ChatErrorKind::Other,
+                message: format!("Could not save chat messages: {error}"),
+            });
+            return;
+        }
+        Err(error) => {
+            chat.events.emit(ChatEvent::Error {
+                kind: ChatErrorKind::Other,
+                message: format!("Could not save chat messages: {error}"),
+            });
+            return;
+        }
+    };
+    let result = run_chat_stream(&chat, message_id).await;
+    let store = Arc::clone(&chat.store);
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        store.finalize_assistant_message(
+            message_id,
+            result.status,
+            &result.content,
+            result.prompt_tokens,
+            result.completion_tokens,
+            result.gen_tok_s,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|result| result)
+    {
+        eprintln!("could not finalize chat message for {conversation_id}: {error}");
+    }
+}
+
+struct AssistantResult {
+    status: MessageStatus,
+    content: String,
+    prompt_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
+    gen_tok_s: Option<f64>,
+}
+
+fn empty_assistant_result(status: MessageStatus) -> AssistantResult {
+    AssistantResult {
+        status,
+        content: String::new(),
+        prompt_tokens: None,
+        completion_tokens: None,
+        gen_tok_s: None,
+    }
+}
+
+async fn run_chat_stream(chat: &ChatRun, message_id: i64) -> AssistantResult {
     let client = match LoopbackClient::new(&chat.base_url) {
         Ok(client) => client,
         Err(error) => {
@@ -197,7 +366,7 @@ async fn run_chat(chat: ChatRun) {
                 kind: ChatErrorKind::BadResponse,
                 message: format!("Invalid loopback endpoint: {error:?}"),
             });
-            return;
+            return empty_assistant_result(MessageStatus::Error);
         }
     };
 
@@ -216,7 +385,7 @@ async fn run_chat(chat: ChatRun) {
                 },
                 message: format!("Could not connect to llama-server: {error:?}"),
             });
-            return;
+            return empty_assistant_result(MessageStatus::Error);
         }
     };
 
@@ -228,33 +397,69 @@ async fn run_chat(chat: ChatRun) {
             kind,
             message: format!("llama-server returned HTTP {status}: {body}"),
         });
-        return;
+        return empty_assistant_result(MessageStatus::Error);
     }
 
     let mut response = response;
     let mut parser = SseParser::default();
     let mut progress = StreamProgress::default();
     let started_at = Instant::now();
+    let mut last_flush = Instant::now();
 
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
                 for frame in parser.push(&chunk) {
                     if process_frame(frame, &mut progress, &chat.events, started_at) {
-                        return;
+                        break;
                     }
+                }
+                if let Ok(mut pending) = chat.pending.lock()
+                    && let Some(pending) = pending.as_mut()
+                {
+                    pending.content.clone_from(&progress.content);
+                    pending.prompt_tokens = progress.prompt_tokens;
+                    pending.completion_tokens = progress.completion_tokens;
+                    pending.gen_tok_s = progress.gen_tok_s;
+                }
+                if last_flush.elapsed() >= Duration::from_secs(2) {
+                    let store = Arc::clone(&chat.store);
+                    let content = progress.content.clone();
+                    let flush = tokio::task::spawn_blocking(move || {
+                        store.flush_assistant_partial(message_id, &content)
+                    })
+                    .await;
+                    if let Err(error) = flush
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result)
+                    {
+                        chat.events.emit(ChatEvent::Error {
+                            kind: ChatErrorKind::Other,
+                            message: format!("Could not save the partial chat response: {error}"),
+                        });
+                        progress.status = Some(MessageStatus::Error);
+                        break;
+                    }
+                    last_flush = Instant::now();
+                }
+                if progress.status.is_some() {
+                    break;
                 }
             }
             Ok(None) => {
                 for frame in parser.finish() {
                     if process_frame(frame, &mut progress, &chat.events, started_at) {
-                        return;
+                        break;
                     }
                 }
-                if let Some(reason) = progress.finish_reason.take() {
-                    finish_stream(reason, &progress, &chat.events, started_at);
+                if progress.status.is_some() {
+                    break;
+                } else if let Some(reason) = progress.finish_reason.take() {
+                    finish_stream(reason, &mut progress, &chat.events, started_at);
+                    progress.status = Some(MessageStatus::Complete);
                 } else {
                     report_premature_eof(&chat.events);
+                    progress.status = Some(MessageStatus::Error);
                 }
                 break;
             }
@@ -268,17 +473,37 @@ async fn run_chat(chat: ChatRun) {
                     },
                     message: format!("Chat stream failed: {error}"),
                 });
+                progress.status = Some(MessageStatus::Error);
                 break;
             }
         }
+    }
+    if let Ok(mut pending) = chat.pending.lock()
+        && let Some(pending) = pending.as_mut()
+    {
+        pending.content.clone_from(&progress.content);
+        pending.prompt_tokens = progress.prompt_tokens;
+        pending.completion_tokens = progress.completion_tokens;
+        pending.gen_tok_s = progress.gen_tok_s;
+    }
+    AssistantResult {
+        status: progress.status.unwrap_or(MessageStatus::Error),
+        content: progress.content,
+        prompt_tokens: progress.prompt_tokens,
+        completion_tokens: progress.completion_tokens,
+        gen_tok_s: progress.gen_tok_s,
     }
 }
 
 #[derive(Default)]
 struct StreamProgress {
+    status: Option<MessageStatus>,
     finish_reason: Option<String>,
     server_timings: bool,
     completion_tokens: Option<u32>,
+    prompt_tokens: Option<u32>,
+    gen_tok_s: Option<f64>,
+    content: String,
 }
 
 fn process_frame(
@@ -299,6 +524,7 @@ fn process_frame(
                             prompt_tokens,
                             completion_tokens,
                         } => {
+                            progress.prompt_tokens = Some(prompt_tokens);
                             progress.completion_tokens = Some(completion_tokens);
                             events.emit(ChatEvent::Usage {
                                 prompt_tokens,
@@ -310,10 +536,15 @@ fn process_frame(
                             gen_tok_s,
                         } => {
                             progress.server_timings = true;
+                            progress.gen_tok_s = Some(gen_tok_s);
                             events.emit(ChatEvent::Timings {
                                 prompt_tok_s,
                                 gen_tok_s,
                             });
+                        }
+                        ChatEvent::Delta { text } => {
+                            progress.content.push_str(&text);
+                            events.emit(ChatEvent::Delta { text });
                         }
                         other => {
                             events.emit(other);
@@ -327,6 +558,7 @@ fn process_frame(
                     kind,
                     message: "llama-server returned malformed chat JSON.".into(),
                 });
+                progress.status = Some(MessageStatus::Error);
                 true
             }
         },
@@ -336,6 +568,7 @@ fn process_frame(
                 .take()
                 .unwrap_or_else(|| "stop".into());
             finish_stream(reason, progress, events, started_at);
+            progress.status = Some(MessageStatus::Complete);
             true
         }
         aangan_chat::SseFrame::Malformed(message) => {
@@ -343,6 +576,7 @@ fn process_frame(
                 kind: ChatErrorKind::BadResponse,
                 message,
             });
+            progress.status = Some(MessageStatus::Error);
             true
         }
     }
@@ -350,7 +584,7 @@ fn process_frame(
 
 fn finish_stream(
     reason: String,
-    progress: &StreamProgress,
+    progress: &mut StreamProgress,
     events: &ChatEventSink,
     started_at: Instant,
 ) {
@@ -359,9 +593,11 @@ fn finish_stream(
     {
         let elapsed = started_at.elapsed().as_secs_f64();
         if elapsed > 0.0 {
+            let gen_tok_s = f64::from(completion_tokens) / elapsed;
+            progress.gen_tok_s = Some(gen_tok_s);
             events.emit(ChatEvent::Timings {
                 prompt_tok_s: 0.0,
-                gen_tok_s: f64::from(completion_tokens) / elapsed,
+                gen_tok_s,
             });
         }
     }
@@ -375,14 +611,124 @@ fn report_premature_eof(events: &ChatEventSink) {
     });
 }
 
+async fn store_call<T, F>(store: Arc<ChatStore>, operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&ChatStore) -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || operation(&store))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn chat_list_conversations(
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<Vec<ConversationSummary>, String> {
+    store_call(Arc::clone(store.inner()), ChatStore::list_conversations).await
+}
+
+#[tauri::command]
+pub async fn chat_get_conversation(
+    id: String,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<Conversation, String> {
+    store_call(Arc::clone(store.inner()), move |store| {
+        store.get_conversation(&id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_create_conversation(
+    model_id: Option<String>,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<ConversationSummary, String> {
+    store_call(Arc::clone(store.inner()), move |store| {
+        store.create_conversation(model_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_rename(
+    id: String,
+    title: String,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<(), String> {
+    store_call(Arc::clone(store.inner()), move |store| {
+        store.rename(&id, &title)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_set_system_prompt(
+    id: String,
+    prompt: String,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<(), String> {
+    store_call(Arc::clone(store.inner()), move |store| {
+        store.set_system_prompt(&id, &prompt)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_set_params(
+    id: String,
+    temperature: Option<f32>,
+    max_tokens: Option<u32>,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<(), String> {
+    let params = json!({ "temperature": temperature, "max_tokens": max_tokens });
+    store_call(Arc::clone(store.inner()), move |store| {
+        store.set_params(&id, &params)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_delete_conversation(
+    id: String,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<(), String> {
+    store_call(Arc::clone(store.inner()), move |store| {
+        store.delete_conversation(&id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_delete_all(store: State<'_, Arc<ChatStore>>) -> Result<(), String> {
+    store_call(Arc::clone(store.inner()), ChatStore::delete_all).await
+}
+
+#[tauri::command]
+pub async fn chat_export(
+    id: String,
+    format: String,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<String, String> {
+    store_call(Arc::clone(store.inner()), move |store| {
+        match format.as_str() {
+            "markdown" => store.export_markdown(&id),
+            "json" => store.export_json(&id),
+            _ => Err("chat export format must be markdown or json".into()),
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chat_send(
     request: ChatRequest,
     on_event: Channel<ChatEvent>,
     chat: State<'_, Arc<ChatManager>>,
     supervisor: State<'_, Arc<RuntimeSupervisor>>,
+    store: State<'_, Arc<ChatStore>>,
 ) -> Result<String, String> {
-    chat.send(request, on_event, supervisor.inner())
+    chat.send(request, on_event, supervisor.inner(), store.inner())
         .map_err(|event| match event {
             ChatEvent::Error { kind, message } => format!("{kind:?}: {message}"),
             _ => "Chat request failed.".into(),
@@ -390,8 +736,25 @@ pub async fn chat_send(
 }
 
 #[tauri::command]
-pub fn chat_stop(request_id: String, chat: State<'_, Arc<ChatManager>>) -> Result<(), String> {
-    chat.stop(&request_id)
+pub async fn chat_stop(
+    request_id: String,
+    chat: State<'_, Arc<ChatManager>>,
+    store: State<'_, Arc<ChatStore>>,
+) -> Result<(), String> {
+    if let Some(pending) = chat.stop(&request_id)? {
+        store_call(Arc::clone(store.inner()), move |store| {
+            store.finalize_assistant_message(
+                pending.message_id,
+                MessageStatus::Stopped,
+                &pending.content,
+                pending.prompt_tokens,
+                pending.completion_tokens,
+                pending.gen_tok_s,
+            )
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -406,6 +769,14 @@ mod tests {
         }))
     }
 
+    fn empty_pending() -> Arc<Mutex<Option<PendingAssistant>>> {
+        Arc::new(Mutex::new(None))
+    }
+
+    fn no_cancel() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+
     fn task_abort_handle() -> AbortHandle {
         let task = tokio::spawn(std::future::pending::<()>());
         let handle = task.abort_handle();
@@ -418,8 +789,22 @@ mod tests {
         let manager = ChatManager::new();
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let events = event_sink(Arc::clone(&recorded));
+        let pending = empty_pending();
+        *pending.lock().unwrap() = Some(PendingAssistant {
+            message_id: 7,
+            content: "partial reply".into(),
+            prompt_tokens: Some(3),
+            completion_tokens: Some(2),
+            gen_tok_s: Some(12.0),
+        });
         manager
-            .begin("first".into(), task_abort_handle(), Arc::clone(&events))
+            .begin(
+                "first".into(),
+                task_abort_handle(),
+                Arc::clone(&events),
+                Arc::clone(&pending),
+                no_cancel(),
+            )
             .unwrap();
         events.emit(ChatEvent::Started {
             request_id: "first".into(),
@@ -429,6 +814,8 @@ mod tests {
             "second".into(),
             task_abort_handle(),
             event_sink(Arc::new(Mutex::new(Vec::new()))),
+            empty_pending(),
+            no_cancel(),
         );
         assert!(matches!(
             busy,
@@ -438,7 +825,9 @@ mod tests {
             })
         ));
 
-        manager.stop("first").unwrap();
+        let stopped = manager.stop("first").unwrap().unwrap();
+        assert_eq!(stopped.message_id, 7);
+        assert_eq!(stopped.content, "partial reply");
         assert!(!events.emit(ChatEvent::Delta {
             text: "late".into()
         }));
@@ -457,6 +846,8 @@ mod tests {
                 "finished".into(),
                 task_abort_handle(),
                 event_sink(Arc::new(Mutex::new(Vec::new()))),
+                empty_pending(),
+                no_cancel(),
             )
             .unwrap();
         let guard = ActiveChatGuard {
@@ -479,6 +870,8 @@ mod tests {
                 "old".into(),
                 task_abort_handle(),
                 event_sink(Arc::new(Mutex::new(Vec::new()))),
+                empty_pending(),
+                no_cancel(),
             )
             .unwrap();
         let old_guard = ActiveChatGuard {
@@ -491,6 +884,8 @@ mod tests {
                 "replacement".into(),
                 task_abort_handle(),
                 event_sink(Arc::new(Mutex::new(Vec::new()))),
+                empty_pending(),
+                no_cancel(),
             )
             .unwrap();
 
@@ -579,7 +974,7 @@ mod tests {
         }
         finish_stream(
             progress.finish_reason.clone().unwrap(),
-            &progress,
+            &mut progress,
             &completed_events,
             Instant::now(),
         );
@@ -593,12 +988,13 @@ mod tests {
     fn finish_reason_at_eof_completes_and_uses_usage_for_fallback_rate() {
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let events = event_sink(Arc::clone(&recorded));
-        let progress = StreamProgress {
+        let mut progress = StreamProgress {
             finish_reason: Some("stop".into()),
             server_timings: false,
             completion_tokens: Some(5),
+            ..StreamProgress::default()
         };
-        finish_stream("stop".into(), &progress, &events, Instant::now());
+        finish_stream("stop".into(), &mut progress, &events, Instant::now());
         let recorded = recorded.lock().unwrap();
         assert!(matches!(recorded.last(), Some(ChatEvent::Finished { .. })));
         assert!(recorded.iter().any(

@@ -343,6 +343,13 @@ export const en = {
         openFailed: (reason: string) => `Couldn't open the model folder: ${reason}`,
         total: (size: string) => `${size} used by models, runtimes, and catalog cache`,
         catalogCache: (size: string) => `Catalog cache: ${size}`,
+        chats: (count: number, size: string) => `Chats: ${count} conversations, ${size}`,
+        deleteAllChats: "Delete all chats",
+        deleteAllChatsTitle: "Delete all chats?",
+        deleteAllChatsDescription: "This permanently deletes every saved conversation from this PC.",
+        cancelDeleteAllChats: "Keep chats",
+        confirmDeleteAllChats: "Delete all chats",
+        deleteAllChatsFailed: (reason: string) => `Couldn't delete chats: ${reason}`,
         models: "Downloaded models",
         partials: "Incomplete downloads",
         runtimes: "Installed runtimes",
@@ -375,6 +382,8 @@ export const en = {
         openFailed: (reason: string) => `Couldn't open the data folder: ${reason}`,
         copyFailed: (reason: string) => `Couldn't copy the data-folder path: ${reason}`,
         copied: "Data-folder path copied to clipboard",
+        chatPrivacy: (path: string) =>
+          `Conversations are stored only on this PC, in ${path}. They are not encrypted by Aangan. Anyone who can open your Windows account can read them.`,
       },
       language: {
         title: "Language",

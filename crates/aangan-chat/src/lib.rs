@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod store;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct ChatMessage {
     pub role: ChatRole,
@@ -20,6 +22,8 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -287,10 +291,20 @@ mod tests {
             }],
             temperature: Some(0.7),
             max_tokens: Some(128),
+            conversation_id: Some("conversation-1".into()),
         });
         assert_eq!(body["stream"], true);
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert_eq!(body["messages"][0]["content"], "Hello");
+        assert!(body.get("conversation_id").is_none());
+    }
+
+    #[test]
+    fn deserializes_chat_requests_without_a_conversation_id() {
+        let request: ChatRequest =
+            serde_json::from_str(r#"{"messages":[],"temperature":null,"max_tokens":null}"#)
+                .unwrap();
+        assert_eq!(request.conversation_id, None);
     }
 
     #[test]

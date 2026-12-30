@@ -98,6 +98,33 @@ describe("browser API wrappers", () => {
     });
   });
 
+  it("exports a chat through the save dialog using a sanitized filename", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    vi.mocked(save).mockResolvedValue("C:\\exports\\chat.md");
+    vi.mocked(invoke)
+      .mockResolvedValueOnce("# Chat export")
+      .mockResolvedValueOnce({ path: "C:\\exports\\chat.md", bytes: 13 });
+    const { exportChat } = await import("@/api/api");
+
+    await expect(exportChat("conversation-1", "Bad: chat. ", "markdown"))
+      .resolves.toBe("C:\\exports\\chat.md");
+    expect(invoke).toHaveBeenNthCalledWith(1, "chat_export", {
+      id: "conversation-1",
+      format: "markdown",
+    });
+    expect(save).toHaveBeenCalledWith({
+      defaultPath: "Bad_ chat.md",
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "save_text_file", {
+      path: "C:\\exports\\chat.md",
+      contents: "# Chat export",
+    });
+  });
+
   it("propagates native save failures", async () => {
     vi.mocked(save).mockResolvedValue("C:\\reports\\report.json");
     vi.mocked(invoke).mockRejectedValue(new Error("disk full"));

@@ -13,6 +13,9 @@ The bundled catalog remains available offline. See
 Offline mode in Settings blocks new network requests and cancels in-progress
 requests, even when catalog refresh consent has been saved. Recent network
 activity is kept in memory on the PC only and is cleared when Aangan closes.
+Conversations are stored only on this PC in
+`%LOCALAPPDATA%\Aangan\chats\chats.db`. They are not encrypted by Aangan.
+Anyone who can open your Windows account can read them.
 The Network access details link opens [the network policy](./NETWORK.md) in the
 system browser after the user selects it; that browser request is outside
 Aangan's in-app activity log. The policy lists all gate-allowed hosts and

@@ -27,6 +27,8 @@ pub struct StorageInfo {
     pub runtime_installs: Vec<crate::runtime::RuntimeStorageEntry>,
     pub catalog_cache_bytes: u64,
     pub total_bytes: u64,
+    pub chat_conversation_count: u64,
+    pub chat_file_size_bytes: u64,
 }
 
 pub struct ModelFiles {
@@ -174,6 +176,8 @@ pub fn storage_info(data_dir: &Path, catalog_data: &Catalog) -> Result<StorageIn
         runtime_installs,
         catalog_cache_bytes,
         total_bytes,
+        chat_conversation_count: 0,
+        chat_file_size_bytes: 0,
     })
 }
 

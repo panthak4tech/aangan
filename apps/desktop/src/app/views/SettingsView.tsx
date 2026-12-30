@@ -16,6 +16,7 @@ import { AboutDialog } from "@/app/notices/NoticesDialog";
 import {
   APP_INFO,
   chooseModelFolder,
+  deleteAllChats,
   deleteStorageFile,
   getAppPaths,
   getCatalogInfo,
@@ -120,6 +121,9 @@ export function SettingsView({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
+  const [deleteAllChatsOpen, setDeleteAllChatsOpen] = useState(false);
+  const [deletingAllChats, setDeletingAllChats] = useState(false);
+  const [deleteAllChatsError, setDeleteAllChatsError] = useState<string | null>(null);
   const [deletingRuntime, setDeletingRuntime] = useState<RuntimeStorageEntry | null>(null);
   const [removingRuntime, setRemovingRuntime] = useState(false);
   const [runtimeRemoveError, setRuntimeRemoveError] = useState<string | null>(null);
@@ -319,6 +323,20 @@ export function SettingsView({
     }
   };
 
+  const confirmDeleteAllChats = async () => {
+    setDeletingAllChats(true);
+    setDeleteAllChatsError(null);
+    try {
+      await deleteAllChats();
+      setDeleteAllChatsOpen(false);
+      await refreshStorageInfo();
+    } catch (error) {
+      setDeleteAllChatsError(t.storage.deleteAllChatsFailed(errorMessage(error)));
+    } finally {
+      setDeletingAllChats(false);
+    }
+  };
+
   const confirmRemoveRuntime = async () => {
     if (!deletingRuntime) return;
     setRemovingRuntime(true);
@@ -456,6 +474,11 @@ export function SettingsView({
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">{t.data.hint}</p>
+        {appPaths && (
+          <p className="text-xs text-muted-foreground">
+            {t.data.chatPrivacy(`${appPaths.data_dir}\\chats\\chats.db`)}
+          </p>
+        )}
       </SettingsSection>
 
       <SettingsSection icon={HardDrive} title={t.storage.title}>
@@ -489,6 +512,23 @@ export function SettingsView({
             <p className="text-xs text-muted-foreground">
               {t.storage.catalogCache(formatTransferSize(storageInfo.catalogCacheBytes))}
             </p>
+            <p className="text-xs text-muted-foreground">
+              {t.storage.chats(
+                storageInfo.chatConversationCount,
+                formatChatSize(storageInfo.chatFileSizeBytes),
+              )}
+            </p>
+            <Button
+              variant="destructive"
+              className="w-fit"
+              onClick={() => {
+                setDeleteAllChatsError(null);
+                setDeleteAllChatsOpen(true);
+              }}
+              disabled={deletingAllChats || storageInfo.chatConversationCount === 0}
+            >
+              {t.storage.deleteAllChats}
+            </Button>
             <StorageFileList
               title={t.storage.models}
               empty={t.storage.emptyModels}
@@ -732,6 +772,38 @@ export function SettingsView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <Dialog
+        open={deleteAllChatsOpen}
+        onOpenChange={(open) => {
+          if (!open && !deletingAllChats) setDeleteAllChatsOpen(false);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t.storage.deleteAllChatsTitle}</DialogTitle>
+            <DialogDescription>{t.storage.deleteAllChatsDescription}</DialogDescription>
+          </DialogHeader>
+          {deleteAllChatsError && (
+            <p role="alert" className="text-sm text-destructive">{deleteAllChatsError}</p>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDeleteAllChatsOpen(false)}
+              disabled={deletingAllChats}
+            >
+              {t.storage.cancelDeleteAllChats}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void confirmDeleteAllChats()}
+              disabled={deletingAllChats}
+            >
+              {t.storage.confirmDeleteAllChats}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }
@@ -834,6 +906,10 @@ function RuntimeStorageList({
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function formatChatSize(bytes: number): string {
+  return `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function formatCatalogDate(value: string): string {
