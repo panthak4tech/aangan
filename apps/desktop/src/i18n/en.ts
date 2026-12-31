@@ -343,6 +343,24 @@ export const en = {
         openFailed: (reason: string) => `Couldn't open the model folder: ${reason}`,
         total: (size: string) => `${size} used by models, runtimes, and catalog cache`,
         catalogCache: (size: string) => `Catalog cache: ${size}`,
+        chats: (count: number, size: string) => `Chats: ${count} conversations, ${size}`,
+        deleteAllChats: "Delete all chats",
+        deleteAllChatsTitle: "Delete all chats?",
+        deleteAllChatsDescription: "This permanently deletes every saved conversation from this PC.",
+        cancelDeleteAllChats: "Keep chats",
+        confirmDeleteAllChats: "Delete all chats",
+        deleteAllChatsFailed: (reason: string) => `Couldn't delete chats: ${reason}`,
+        chatStorageFailed: (reason: string) =>
+          `Chat storage is unavailable. Existing chat files have not been replaced: ${reason}`,
+        retryChatStorage: "Retry chat storage",
+        resetChatStorage: "Reset chat storage",
+        resetChatStorageTitle: "Reset chat storage?",
+        resetChatStorageDescription:
+          "This permanently deletes the current chat database and all saved conversations, then creates a new database.",
+        confirmResetChatStorage: "Delete database and reset",
+        recoveringChatStorage: "Working…",
+        chatStorageRecoveryFailed: (reason: string) =>
+          `Couldn't recover chat storage: ${reason}`,
         models: "Downloaded models",
         partials: "Incomplete downloads",
         runtimes: "Installed runtimes",
@@ -375,6 +393,8 @@ export const en = {
         openFailed: (reason: string) => `Couldn't open the data folder: ${reason}`,
         copyFailed: (reason: string) => `Couldn't copy the data-folder path: ${reason}`,
         copied: "Data-folder path copied to clipboard",
+        chatPrivacy: (path: string) =>
+          `Conversations are stored only on this PC, in ${path}. They are not encrypted by Aangan. Anyone who can open your Windows account can read them.`,
       },
       language: {
         title: "Language",

@@ -44,3 +44,4 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storag
 aangan-net = { path = "../../../crates/aangan-net", features = ["test-util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 wiremock = "0.6"
+rusqlite = { version = "0.41", features = ["bundled"] }

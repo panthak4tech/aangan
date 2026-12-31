@@ -98,6 +98,162 @@ describe("browser API wrappers", () => {
     });
   });
 
+  it("exports a chat through the save dialog using a sanitized filename", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    vi.mocked(save).mockResolvedValue("C:\\exports\\chat.md");
+    vi.mocked(invoke)
+      .mockResolvedValueOnce("# Chat export")
+      .mockResolvedValueOnce({ path: "C:\\exports\\chat.md", bytes: 13 });
+    const { exportChat } = await import("@/api/api");
+
+    await expect(exportChat("conversation-1", "Bad: chat. ", "markdown"))
+      .resolves.toBe("C:\\exports\\chat.md");
+    expect(invoke).toHaveBeenNthCalledWith(1, "chat_export", {
+      id: "conversation-1",
+      format: "markdown",
+    });
+    expect(save).toHaveBeenCalledWith({
+      defaultPath: "Bad_ chat.md",
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "save_text_file", {
+      path: "C:\\exports\\chat.md",
+      contents: "# Chat export",
+    });
+  });
+
+  it("exports JSON chats and returns null when the native save dialog is cancelled", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    vi.mocked(invoke).mockResolvedValueOnce('{"schema_version":1}');
+    vi.mocked(save).mockResolvedValue(null);
+    const { exportChat } = await import("@/api/api");
+
+    await expect(exportChat("conversation-2", "CON", "json")).resolves.toBeNull();
+    expect(save).toHaveBeenCalledWith({
+      defaultPath: "aangan-chat.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("chat_export", {
+      id: "conversation-2",
+      format: "json",
+    });
+  });
+
+  it("uses a safe fallback filename for empty chat titles and propagates save errors", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    vi.mocked(invoke).mockResolvedValueOnce("# export");
+    vi.mocked(save).mockResolvedValue("C:\\exports\\chat.md");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("disk full"));
+    const { exportChat } = await import("@/api/api");
+
+    await expect(exportChat("conversation-3", "", "markdown")).rejects.toThrow("disk full");
+    expect(save).toHaveBeenCalledWith({
+      defaultPath: "aangan-chat.md",
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+  });
+
+  it("maps chat management wrappers to native command names and argument keys", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    vi.mocked(invoke).mockResolvedValue([]);
+    const {
+      createChatConversation,
+      deleteAllChats,
+      deleteChatConversation,
+      getChatConversation,
+      listChatConversations,
+      renameChatConversation,
+      retryChatStorage,
+      resetChatStorage,
+      setChatParams,
+      setChatSystemPrompt,
+    } = await import("@/api/api");
+
+    await listChatConversations();
+    await getChatConversation("conversation-1");
+    await createChatConversation();
+    await createChatConversation("model-a");
+    await renameChatConversation("conversation-1", "New title");
+    await setChatSystemPrompt("conversation-1", "Be brief.");
+    await setChatParams("conversation-1", 0.4, 128);
+    await deleteChatConversation("conversation-1");
+    await deleteAllChats();
+    await retryChatStorage();
+    await resetChatStorage();
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "chat_list_conversations");
+    expect(invoke).toHaveBeenNthCalledWith(2, "chat_get_conversation", { id: "conversation-1" });
+    expect(invoke).toHaveBeenNthCalledWith(3, "chat_create_conversation", { modelId: null });
+    expect(invoke).toHaveBeenNthCalledWith(4, "chat_create_conversation", { modelId: "model-a" });
+    expect(invoke).toHaveBeenNthCalledWith(5, "chat_rename", {
+      id: "conversation-1",
+      title: "New title",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(6, "chat_set_system_prompt", {
+      id: "conversation-1",
+      prompt: "Be brief.",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(7, "chat_set_params", {
+      id: "conversation-1",
+      temperature: 0.4,
+      maxTokens: 128,
+    });
+    expect(invoke).toHaveBeenNthCalledWith(8, "chat_delete_conversation", {
+      id: "conversation-1",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(9, "chat_delete_all");
+    expect(invoke).toHaveBeenNthCalledWith(10, "chat_storage_retry");
+    expect(invoke).toHaveBeenNthCalledWith(11, "chat_storage_reset");
+  });
+
+  it("blocks chat management commands in browser mode", async () => {
+    const {
+      createChatConversation,
+      deleteAllChats,
+      deleteChatConversation,
+      getChatConversation,
+      exportChat,
+      listChatConversations,
+      renameChatConversation,
+      retryChatStorage,
+      resetChatStorage,
+      setChatParams,
+      setChatSystemPrompt,
+    } = await import("@/api/api");
+    const actions = [
+      createChatConversation(),
+      getChatConversation("conversation-1"),
+      renameChatConversation("conversation-1", "title"),
+      setChatSystemPrompt("conversation-1", "prompt"),
+      setChatParams("conversation-1", null, null),
+      deleteChatConversation("conversation-1"),
+      deleteAllChats(),
+      retryChatStorage(),
+      resetChatStorage(),
+    ];
+
+    await expect(listChatConversations()).resolves.toEqual([]);
+    for (const action of actions) {
+      await expect(action).rejects.toThrow("Chat storage is available only in the desktop app.");
+    }
+    await expect(exportChat("conversation-1", "title", "json"))
+      .rejects.toThrow("Chat export is available only in the desktop app.");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("propagates native save failures", async () => {
     vi.mocked(save).mockResolvedValue("C:\\reports\\report.json");
     vi.mocked(invoke).mockRejectedValue(new Error("disk full"));

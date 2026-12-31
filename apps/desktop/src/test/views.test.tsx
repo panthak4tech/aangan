@@ -10,6 +10,7 @@ import {
   defaultModelContext,
   clearNetworkActivity,
   chooseModelFolder,
+  deleteAllChats,
   deleteStorageFile,
   getAppPaths,
   getCatalogInfo,
@@ -37,6 +38,8 @@ import {
   resetCatalog,
   openNetworkDocs,
   removeRuntime,
+  resetChatStorage,
+  retryChatStorage,
   saveHardwareReport,
   scanHardware,
   resumeDownload,
@@ -113,6 +116,7 @@ vi.mock("@/api/api", async () => {
     defaultModelContext: vi.fn(),
     clearNetworkActivity: vi.fn(),
     chooseModelFolder: vi.fn(),
+    deleteAllChats: vi.fn(),
     deleteStorageFile: vi.fn(),
     getAppPaths: vi.fn(),
     getCatalogInfo: vi.fn(),
@@ -141,6 +145,8 @@ vi.mock("@/api/api", async () => {
     refreshCatalog: vi.fn(),
     resetCatalog: vi.fn(),
     removeRuntime: vi.fn(),
+    resetChatStorage: vi.fn(),
+    retryChatStorage: vi.fn(),
     saveHardwareReport: vi.fn(),
     scanHardware: vi.fn(),
     setCatalogRefreshConsent: vi.fn(),
@@ -205,6 +211,8 @@ beforeEach(() => {
     runtimeInstalls: [],
     catalogCacheBytes: 0,
     totalBytes: 0,
+    chatConversationCount: 0,
+    chatFileSizeBytes: 0,
   });
   vi.mocked(startDownload).mockImplementation(async (id) => ({
     id,
@@ -1496,6 +1504,8 @@ describe("SettingsView and FirstRunWizard", () => {
         runtimeInstalls: [],
         catalogCacheBytes: 0,
         totalBytes: 0,
+        chatConversationCount: 0,
+        chatFileSizeBytes: 0,
       })
       .mockResolvedValueOnce({
         modelFolder: "C:\\LocalModels",
@@ -1509,6 +1519,8 @@ describe("SettingsView and FirstRunWizard", () => {
         runtimeInstalls: [],
         catalogCacheBytes: 0,
         totalBytes: 1024,
+        chatConversationCount: 0,
+        chatFileSizeBytes: 0,
       });
     render(<ToastProvider><SettingsView /></ToastProvider>);
 
@@ -1529,6 +1541,8 @@ describe("SettingsView and FirstRunWizard", () => {
         runtimeInstalls: [],
         catalogCacheBytes: 0,
         totalBytes: 0,
+        chatConversationCount: 0,
+        chatFileSizeBytes: 0,
       });
     render(<ToastProvider><SettingsView /></ToastProvider>);
 
@@ -1550,6 +1564,8 @@ describe("SettingsView and FirstRunWizard", () => {
         runtimeInstalls: [],
         catalogCacheBytes: 0,
         totalBytes: 0,
+        chatConversationCount: 0,
+        chatFileSizeBytes: 0,
       })
       .mockResolvedValueOnce({
         modelFolder: "C:\\models",
@@ -1563,6 +1579,8 @@ describe("SettingsView and FirstRunWizard", () => {
         runtimeInstalls: [],
         catalogCacheBytes: 0,
         totalBytes: 1024,
+        chatConversationCount: 0,
+        chatFileSizeBytes: 0,
       });
     render(<ToastProvider><SettingsView /></ToastProvider>);
 
@@ -1586,6 +1604,8 @@ describe("SettingsView and FirstRunWizard", () => {
       runtimeInstalls: [],
       catalogCacheBytes: 0,
       totalBytes: 1024,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
     };
     const updatedInfo: StorageInfo = {
       modelFolder: "C:\\LocalModels",
@@ -1599,6 +1619,8 @@ describe("SettingsView and FirstRunWizard", () => {
       runtimeInstalls: [],
       catalogCacheBytes: 0,
       totalBytes: 2048,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
     };
     let resolveStaleInfo: ((info: StorageInfo) => void) | undefined;
     vi.mocked(getStorageInfo)
@@ -1644,6 +1666,8 @@ describe("SettingsView and FirstRunWizard", () => {
       runtimeInstalls: [],
       catalogCacheBytes: 0,
       totalBytes: 3072,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
     });
     const onDownloadDeleted = vi.fn();
     render(<ToastProvider><SettingsView onDownloadDeleted={onDownloadDeleted} /></ToastProvider>);
@@ -1668,6 +1692,133 @@ describe("SettingsView and FirstRunWizard", () => {
     });
   });
 
+  it("confirms deleting every saved chat and refreshes the storage count", async () => {
+    const info: StorageInfo = {
+      modelFolder: "C:\\models",
+      modelFiles: [],
+      incompleteDownloads: [],
+      runtimeInstalls: [],
+      catalogCacheBytes: 0,
+      totalBytes: 0,
+      chatConversationCount: 2,
+      chatFileSizeBytes: 2048,
+    };
+    vi.mocked(getStorageInfo)
+      .mockResolvedValueOnce(info)
+      .mockResolvedValueOnce({ ...info, chatConversationCount: 0, chatFileSizeBytes: 512 });
+    vi.mocked(deleteAllChats).mockResolvedValue();
+    render(<ToastProvider><SettingsView /></ToastProvider>);
+
+    expect(await screen.findByText(/^Chats: 2 conversations,/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en.views.settings.storage.deleteAllChats }));
+    expect(await screen.findByText(en.views.settings.storage.deleteAllChatsDescription)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmDeleteAllChats,
+    }));
+
+    await waitFor(() => {
+      expect(deleteAllChats).toHaveBeenCalledOnce();
+      expect(screen.getByText(/^Chats: 0 conversations,/)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows a storage error when deleting all chats fails", async () => {
+    vi.mocked(getStorageInfo).mockResolvedValue({
+      modelFolder: "C:\\models",
+      modelFiles: [],
+      incompleteDownloads: [],
+      runtimeInstalls: [],
+      catalogCacheBytes: 0,
+      totalBytes: 0,
+      chatConversationCount: 1,
+      chatFileSizeBytes: 4096,
+    });
+    vi.mocked(deleteAllChats).mockRejectedValueOnce(new Error("database locked"));
+    render(<ToastProvider><SettingsView /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", {
+      name: en.views.settings.storage.deleteAllChats,
+    }));
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmDeleteAllChats,
+    }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en.views.settings.storage.deleteAllChatsFailed("database locked"),
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("refreshes chat inventory after deletion cleanup fails after the rows were removed", async () => {
+    const info: StorageInfo = {
+      modelFolder: "C:\\models",
+      modelFiles: [],
+      incompleteDownloads: [],
+      runtimeInstalls: [],
+      catalogCacheBytes: 0,
+      totalBytes: 0,
+      chatConversationCount: 1,
+      chatFileSizeBytes: 4096,
+    };
+    vi.mocked(getStorageInfo)
+      .mockResolvedValueOnce(info)
+      .mockResolvedValueOnce({ ...info, chatConversationCount: 0, chatFileSizeBytes: 512 });
+    vi.mocked(deleteAllChats).mockRejectedValueOnce(new Error("VACUUM failed"));
+    render(<ToastProvider><SettingsView /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", {
+      name: en.views.settings.storage.deleteAllChats,
+    }));
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmDeleteAllChats,
+    }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en.views.settings.storage.deleteAllChatsFailed("VACUUM failed"),
+    );
+    expect(await screen.findByText(/^Chats: 0 conversations,/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmDeleteAllChats,
+    })).toBeEnabled();
+  });
+
+  it("offers chat storage retry and explicit reset when the database is unavailable", async () => {
+    vi.mocked(getStorageInfo).mockResolvedValue({
+      modelFolder: "C:\\models",
+      modelFiles: [],
+      incompleteDownloads: [],
+      runtimeInstalls: [],
+      catalogCacheBytes: 0,
+      totalBytes: 0,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
+      chatStorageError: "database is corrupt",
+    });
+    vi.mocked(retryChatStorage).mockResolvedValue();
+    vi.mocked(resetChatStorage).mockResolvedValue();
+    render(<ToastProvider><SettingsView /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en.views.settings.storage.chatStorageFailed("database is corrupt"),
+    );
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.retryChatStorage,
+    }));
+    await waitFor(() => expect(retryChatStorage).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.resetChatStorage,
+    }));
+    expect(await screen.findByText(en.views.settings.storage.resetChatStorageDescription))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmResetChatStorage,
+    }));
+    await waitFor(() => expect(resetChatStorage).toHaveBeenCalledOnce());
+  });
+
   it("keeps the shared download when deleting a Storage copy that did not retire its record", async () => {
     vi.mocked(getStorageInfo).mockResolvedValue({
       modelFolder: "C:\\models",
@@ -1681,6 +1832,8 @@ describe("SettingsView and FirstRunWizard", () => {
       runtimeInstalls: [],
       catalogCacheBytes: 0,
       totalBytes: 1024,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
     });
     vi.mocked(deleteStorageFile).mockResolvedValueOnce({
       downloadRecordRetired: false,
@@ -1716,6 +1869,8 @@ describe("SettingsView and FirstRunWizard", () => {
       }],
       catalogCacheBytes: 0,
       totalBytes: 1024,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
     };
     const removedInfo = {
       ...installedInfo,
@@ -1773,6 +1928,9 @@ describe("SettingsView and FirstRunWizard", () => {
     expect(screen.getByText(packageMetadata.version)).toBeInTheDocument();
     expect(screen.getByText(en.views.settings.about.notices)).toBeInTheDocument();
     expect(screen.getByText(en.views.settings.data.hint)).toBeInTheDocument();
+    expect(screen.getByText(
+      en.views.settings.data.chatPrivacy(`${dataDir}\\chats\\chats.db`),
+    )).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: en.views.settings.data.openFolder }));
     await waitFor(() => expect(openPath).toHaveBeenCalledWith(dataDir));

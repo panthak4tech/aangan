@@ -566,11 +566,26 @@ fn set_model_folder(app: tauri::AppHandle, folder: String) -> Result<String, Str
 }
 
 #[tauri::command]
-async fn get_storage_info(app: tauri::AppHandle) -> Result<storage::StorageInfo, String> {
+async fn get_storage_info(
+    app: tauri::AppHandle,
+    chat_store: State<'_, Arc<chat::ChatStorage>>,
+) -> Result<storage::StorageInfo, String> {
+    let chat_store = Arc::clone(chat_store.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let data_dir = app_data_dir(&app)?;
         let loaded = catalog::load_catalog(&data_dir, BUNDLED_CATALOG)?;
-        storage::storage_info(&data_dir, &loaded.catalog)
+        let mut info = storage::storage_info(&data_dir, &loaded.catalog)?;
+        match chat_store.store() {
+            Ok(chat_store) => match chat_store.stats() {
+                Ok(chat_stats) => {
+                    info.chat_conversation_count = chat_stats.conversation_count;
+                    info.chat_file_size_bytes = chat_stats.file_size_bytes;
+                }
+                Err(error) => info.chat_storage_error = Some(error),
+            },
+            Err(error) => info.chat_storage_error = Some(error),
+        }
+        Ok(info)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -724,9 +739,12 @@ fn validate_save_request(
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .ok_or_else(|| "the file extension must be .json or .txt".to_string())?;
-    if !extension.eq_ignore_ascii_case("json") && !extension.eq_ignore_ascii_case("txt") {
-        return Err("the file extension must be .json or .txt".to_string());
+        .ok_or_else(|| "the file extension must be .json, .md, or .txt".to_string())?;
+    if !extension.eq_ignore_ascii_case("json")
+        && !extension.eq_ignore_ascii_case("md")
+        && !extension.eq_ignore_ascii_case("txt")
+    {
+        return Err("the file extension must be .json, .md, or .txt".to_string());
     }
     if !parent_is_directory {
         return Err("the parent directory does not exist".to_string());
@@ -802,6 +820,17 @@ pub fn run() -> Result<(), tauri::Error> {
             runtime_endpoint,
             chat::chat_send,
             chat::chat_stop,
+            chat::chat_list_conversations,
+            chat::chat_get_conversation,
+            chat::chat_create_conversation,
+            chat::chat_rename,
+            chat::chat_set_system_prompt,
+            chat::chat_set_params,
+            chat::chat_delete_conversation,
+            chat::chat_delete_all,
+            chat::chat_storage_retry,
+            chat::chat_storage_reset,
+            chat::chat_export,
             download_model,
             download_pause,
             download_resume,
@@ -826,6 +855,9 @@ pub fn run() -> Result<(), tauri::Error> {
         .setup(|app| {
             let data_dir = app_data_dir(app.handle()).map_err(std::io::Error::other)?;
             runtime::cleanup_stale_tmp_best_effort(&data_dir);
+            let chat_store = Arc::new(chat::ChatStorage::open(
+                data_dir.join("chats").join("chats.db"),
+            ));
             let gate = NetGate::new().map_err(std::io::Error::other)?;
             gate.set_offline(catalog::offline_mode(&data_dir).map_err(std::io::Error::other)?)
                 .map_err(std::io::Error::other)?;
@@ -879,6 +911,7 @@ pub fn run() -> Result<(), tauri::Error> {
             ));
             app.manage(supervisor);
             app.manage(Arc::new(chat::ChatManager::new()));
+            app.manage(chat_store);
             app.manage(gate);
             app.manage(downloads);
             #[cfg(windows)]
@@ -1296,6 +1329,13 @@ mod tests {
         let error = validate_save_request(&directory.path().join("report.csv"), "{}", true)
             .expect_err("unsupported extension should be rejected");
         assert!(error.contains("extension"));
+    }
+
+    #[test]
+    fn save_validation_accepts_markdown_exports() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("chat.md");
+        assert!(validate_save_request(&path, "# Chat\n", true).is_ok());
     }
 
     #[test]

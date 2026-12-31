@@ -6,6 +6,8 @@ import { rankModels } from "./estimate";
 import { APP_INFO, MODELS, PRESETS } from "./presets";
 import type {
   AppPaths,
+  ChatConversation,
+  ChatConversationSummary,
   CatalogInfo,
   CatalogRefreshResult,
   CtxPoint,
@@ -376,6 +378,102 @@ export async function openModelFolder(): Promise<void> {
 export async function getStorageInfo(): Promise<StorageInfo> {
   if (!inTauri) throw new Error("Model storage is available only in the desktop app.");
   return invoke<StorageInfo>("get_storage_info");
+}
+
+export async function listChatConversations(): Promise<ChatConversationSummary[]> {
+  if (!inTauri) return [];
+  return invoke<ChatConversationSummary[]>("chat_list_conversations");
+}
+
+export async function getChatConversation(id: string): Promise<ChatConversation> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<ChatConversation>("chat_get_conversation", { id });
+}
+
+export async function createChatConversation(
+  modelId: string | null = null,
+): Promise<ChatConversationSummary> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<ChatConversationSummary>("chat_create_conversation", { modelId });
+}
+
+export async function renameChatConversation(id: string, title: string): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_rename", { id, title });
+}
+
+export async function setChatSystemPrompt(id: string, prompt: string): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_set_system_prompt", { id, prompt });
+}
+
+export async function setChatParams(
+  id: string,
+  temperature: number | null,
+  maxTokens: number | null,
+): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_set_params", { id, temperature, maxTokens });
+}
+
+export async function deleteChatConversation(id: string): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_delete_conversation", { id });
+}
+
+export async function deleteAllChats(): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_delete_all");
+}
+
+export async function retryChatStorage(): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_storage_retry");
+}
+
+export async function resetChatStorage(): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_storage_reset");
+}
+
+function safeChatFilename(title: string, extension: "md" | "json"): string {
+  const cleaned = Array.from(title)
+    .filter((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint >= 0x20 && codePoint !== 0x7f;
+    })
+    .join("")
+    .replace(/[<>:"/\\|?*]/g, "_")
+    .replace(/[. ]+$/g, "")
+    .trim()
+  const limited = Array.from(cleaned).slice(0, 80).join("");
+  const stem = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(limited)
+    ? "aangan-chat"
+    : limited || "aangan-chat";
+  return `${stem}.${extension}`;
+}
+
+export async function exportChat(
+  id: string,
+  title: string,
+  format: "markdown" | "json",
+): Promise<string | null> {
+  if (!inTauri) throw new Error("Chat export is available only in the desktop app.");
+  const contents = await invoke<string>("chat_export", { id, format });
+  const extension = format === "markdown" ? "md" : "json";
+  const path = await save({
+    defaultPath: safeChatFilename(title, extension),
+    filters: [{
+      name: format === "markdown" ? "Markdown" : "JSON",
+      extensions: [extension],
+    }],
+  });
+  if (path === null) return null;
+  const saved = await invoke<{ path: string; bytes: number }>(
+    "save_text_file",
+    { path, contents },
+  );
+  return saved.path;
 }
 
 export async function deleteStorageFile(

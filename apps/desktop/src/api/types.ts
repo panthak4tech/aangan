@@ -78,6 +78,42 @@ export interface StorageInfo {
   runtimeInstalls: RuntimeStorageEntry[];
   catalogCacheBytes: number;
   totalBytes: number;
+  chatConversationCount: number;
+  chatFileSizeBytes: number;
+  chatStorageError?: string | null;
+}
+
+export type ChatMessageStatus =
+  | "streaming"
+  | "complete"
+  | "stopped"
+  | "error"
+  | "interrupted";
+
+export interface StoredChatMessage {
+  id: number;
+  conversation_id: string;
+  role: "user" | "assistant";
+  content: string;
+  status: ChatMessageStatus;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  gen_tok_s: number | null;
+  created_at: number;
+}
+
+export interface ChatConversationSummary {
+  id: string;
+  title: string;
+  model_id: string | null;
+  updated_at: number;
+}
+
+export interface ChatConversation extends ChatConversationSummary {
+  system_prompt: string;
+  params_json: string;
+  created_at: number;
+  messages: StoredChatMessage[];
 }
 
 export interface DeleteStorageResult {
