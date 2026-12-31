@@ -38,6 +38,8 @@ import {
   resetCatalog,
   openNetworkDocs,
   removeRuntime,
+  resetChatStorage,
+  retryChatStorage,
   saveHardwareReport,
   scanHardware,
   resumeDownload,
@@ -143,6 +145,8 @@ vi.mock("@/api/api", async () => {
     refreshCatalog: vi.fn(),
     resetCatalog: vi.fn(),
     removeRuntime: vi.fn(),
+    resetChatStorage: vi.fn(),
+    retryChatStorage: vi.fn(),
     saveHardwareReport: vi.fn(),
     scanHardware: vi.fn(),
     setCatalogRefreshConsent: vi.fn(),
@@ -1744,6 +1748,75 @@ describe("SettingsView and FirstRunWizard", () => {
       en.views.settings.storage.deleteAllChatsFailed("database locked"),
     );
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("refreshes chat inventory after deletion cleanup fails after the rows were removed", async () => {
+    const info: StorageInfo = {
+      modelFolder: "C:\\models",
+      modelFiles: [],
+      incompleteDownloads: [],
+      runtimeInstalls: [],
+      catalogCacheBytes: 0,
+      totalBytes: 0,
+      chatConversationCount: 1,
+      chatFileSizeBytes: 4096,
+    };
+    vi.mocked(getStorageInfo)
+      .mockResolvedValueOnce(info)
+      .mockResolvedValueOnce({ ...info, chatConversationCount: 0, chatFileSizeBytes: 512 });
+    vi.mocked(deleteAllChats).mockRejectedValueOnce(new Error("VACUUM failed"));
+    render(<ToastProvider><SettingsView /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", {
+      name: en.views.settings.storage.deleteAllChats,
+    }));
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmDeleteAllChats,
+    }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en.views.settings.storage.deleteAllChatsFailed("VACUUM failed"),
+    );
+    expect(await screen.findByText(/^Chats: 0 conversations,/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmDeleteAllChats,
+    })).toBeEnabled();
+  });
+
+  it("offers chat storage retry and explicit reset when the database is unavailable", async () => {
+    vi.mocked(getStorageInfo).mockResolvedValue({
+      modelFolder: "C:\\models",
+      modelFiles: [],
+      incompleteDownloads: [],
+      runtimeInstalls: [],
+      catalogCacheBytes: 0,
+      totalBytes: 0,
+      chatConversationCount: 0,
+      chatFileSizeBytes: 0,
+      chatStorageError: "database is corrupt",
+    });
+    vi.mocked(retryChatStorage).mockResolvedValue();
+    vi.mocked(resetChatStorage).mockResolvedValue();
+    render(<ToastProvider><SettingsView /></ToastProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en.views.settings.storage.chatStorageFailed("database is corrupt"),
+    );
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.retryChatStorage,
+    }));
+    await waitFor(() => expect(retryChatStorage).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.resetChatStorage,
+    }));
+    expect(await screen.findByText(en.views.settings.storage.resetChatStorageDescription))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {
+      name: en.views.settings.storage.confirmResetChatStorage,
+    }));
+    await waitFor(() => expect(resetChatStorage).toHaveBeenCalledOnce());
   });
 
   it("keeps the shared download when deleting a Storage copy that did not retire its record", async () => {

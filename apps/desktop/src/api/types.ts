@@ -80,6 +80,7 @@ export interface StorageInfo {
   totalBytes: number;
   chatConversationCount: number;
   chatFileSizeBytes: number;
+  chatStorageError?: string | null;
 }
 
 export type ChatMessageStatus =

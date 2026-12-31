@@ -1,8 +1,9 @@
+use fs4::FileExt;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -91,6 +92,7 @@ struct ChatExport<'a> {
 pub struct ChatStore {
     connection: Mutex<Connection>,
     path: PathBuf,
+    _process_lock: File,
 }
 
 impl ChatStore {
@@ -103,6 +105,70 @@ impl ChatStore {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("could not create chat storage folder: {error}"))?;
         }
+        let process_lock_path = suffix_path(path, ".lock");
+        let process_lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&process_lock_path)
+            .map_err(|error| format!("could not open chat storage lock: {error}"))?;
+        match FileExt::try_lock(&process_lock) {
+            Ok(()) => {}
+            Err(fs4::TryLockError::WouldBlock) => {
+                return Err("chat storage is already open in another Aangan instance".into());
+            }
+            Err(fs4::TryLockError::Error(error)) => {
+                return Err(format!("could not lock chat storage: {error}"));
+            }
+        }
+        Self::open_locked(path, process_lock)
+    }
+
+    pub fn reset(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create chat storage folder: {error}"))?;
+        }
+        let process_lock_path = suffix_path(path, ".lock");
+        let process_lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&process_lock_path)
+            .map_err(|error| format!("could not open chat storage lock: {error}"))?;
+        match FileExt::try_lock(&process_lock) {
+            Ok(()) => {}
+            Err(fs4::TryLockError::WouldBlock) => {
+                return Err("chat storage is already open in another Aangan instance".into());
+            }
+            Err(fs4::TryLockError::Error(error)) => {
+                return Err(format!("could not lock chat storage: {error}"));
+            }
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let file = if suffix.is_empty() {
+                path.to_path_buf()
+            } else {
+                suffix_path(path, suffix)
+            };
+            match fs::remove_file(file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("could not reset chat storage: {error}"));
+                }
+            }
+        }
+        Self::open_locked(path, process_lock)
+    }
+
+    fn open_locked(path: &Path, process_lock: File) -> Result<Self, String> {
         let mut connection = Connection::open(path)
             .map_err(|error| format!("could not open chat database: {error}"))?;
         connection
@@ -116,6 +182,7 @@ impl ChatStore {
         let store = Self {
             connection: Mutex::new(connection),
             path: path.to_path_buf(),
+            _process_lock: process_lock,
         };
         store.mark_interrupted_on_startup()?;
         Ok(store)
@@ -467,22 +534,34 @@ impl ChatStore {
     }
 
     pub fn mark_interrupted_on_startup(&self) -> Result<usize, String> {
-        let connection = self.lock()?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(database_error)?;
+        let mut statement = transaction
+            .prepare("SELECT DISTINCT conversation_id FROM messages WHERE status = 'streaming'")
+            .map_err(database_error)?;
+        let conversation_ids = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(database_error)?;
+        drop(statement);
         let now = now_unix_seconds()?;
-        let changed = connection
+        let changed = transaction
             .execute(
                 "UPDATE messages SET status = 'interrupted'
                  WHERE status = 'streaming'",
                 [],
             )
             .map_err(database_error)?;
-        connection
-            .execute(
-                "UPDATE conversations SET updated_at = ?1
-                 WHERE id IN (SELECT conversation_id FROM messages WHERE status = 'interrupted')",
-                [now],
-            )
-            .map_err(database_error)?;
+        for id in conversation_ids {
+            transaction
+                .execute(
+                    "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
+                    rusqlite::params![id, now],
+                )
+                .map_err(database_error)?;
+        }
+        transaction.commit().map_err(database_error)?;
         Ok(changed)
     }
 
@@ -706,6 +785,16 @@ mod tests {
     }
 
     #[test]
+    fn another_process_cannot_recover_a_live_store() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("chats").join("chats.db");
+        let first = ChatStore::open(&path).expect("open first store");
+        assert!(ChatStore::open(&path).is_err());
+        drop(first);
+        assert!(ChatStore::open(&path).is_ok());
+    }
+
+    #[test]
     fn deleting_a_conversation_cascades_to_messages() {
         let (_directory, store) = store();
         let conversation = store.create_conversation(None).expect("create");
@@ -789,6 +878,87 @@ mod tests {
     }
 
     #[test]
+    fn startup_updates_only_conversations_interrupted_in_that_recovery() {
+        let (_directory, store) = store();
+        let old = store.create_conversation(None).expect("old conversation");
+        let streaming = store
+            .create_conversation(None)
+            .expect("streaming conversation");
+        let recent = store
+            .create_conversation(None)
+            .expect("recent conversation");
+        let (_, assistant_id) = store
+            .begin_exchange(Some(&streaming.id), None, None, &Value::Null, "pending")
+            .expect("begin streaming exchange");
+        let connection = store.lock().expect("lock database");
+        connection
+            .execute(
+                "UPDATE conversations SET updated_at = CASE id
+                    WHEN ?1 THEN 100 WHEN ?2 THEN 150 WHEN ?3 THEN 200 END",
+                rusqlite::params![old.id, streaming.id, recent.id],
+            )
+            .expect("set deterministic timestamps");
+        connection
+            .execute(
+                "UPDATE messages SET status = 'interrupted'
+                 WHERE conversation_id = ?1",
+                [&old.id],
+            )
+            .expect("make old interrupted message");
+        drop(connection);
+
+        assert_eq!(store.mark_interrupted_on_startup().expect("recover"), 1);
+        let updated_streaming = store
+            .get_conversation(&streaming.id)
+            .expect("streaming conversation")
+            .updated_at;
+        assert!(updated_streaming > 150);
+        assert_eq!(
+            store
+                .get_conversation(&old.id)
+                .expect("old conversation")
+                .updated_at,
+            100
+        );
+        assert_eq!(
+            store
+                .get_conversation(&recent.id)
+                .expect("recent conversation")
+                .updated_at,
+            200
+        );
+
+        store
+            .mark_interrupted_on_startup()
+            .expect("repeat recovery");
+        assert_eq!(
+            store
+                .get_conversation(&old.id)
+                .expect("old conversation")
+                .updated_at,
+            100
+        );
+        assert_eq!(
+            store
+                .get_conversation(&streaming.id)
+                .expect("streaming conversation")
+                .updated_at,
+            updated_streaming
+        );
+        assert_eq!(
+            store
+                .get_conversation(&streaming.id)
+                .expect("streaming conversation")
+                .messages
+                .iter()
+                .find(|message| message.id == assistant_id)
+                .expect("recovered assistant")
+                .status,
+            MessageStatus::Interrupted
+        );
+    }
+
+    #[test]
     fn partial_assistant_text_can_be_finalized_as_stopped() {
         let (_directory, store) = store();
         let (conversation_id, assistant_id) = store
@@ -816,6 +986,93 @@ mod tests {
         assert_eq!(message.status, MessageStatus::Stopped);
         assert_eq!(message.content, "partial response");
         assert_eq!(message.prompt_tokens, Some(4));
+    }
+
+    #[test]
+    fn exchange_errors_leave_no_partial_rows_or_invalid_final_states() {
+        let (_directory, store) = store();
+        assert!(store
+            .begin_exchange(Some("missing"), None, None, &Value::Null, "hello")
+            .is_err());
+        assert!(store.list_conversations().expect("list").is_empty());
+
+        let connection = store.lock().expect("lock");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER reject_assistant BEFORE INSERT ON messages
+                 WHEN NEW.role = 'assistant'
+                 BEGIN SELECT RAISE(ABORT, 'assistant insert rejected'); END;",
+            )
+            .expect("create failure trigger");
+        drop(connection);
+        assert!(store
+            .begin_exchange(None, None, None, &Value::Null, "rollback")
+            .is_err());
+        assert!(store
+            .list_conversations()
+            .expect("list after rollback")
+            .is_empty());
+        store
+            .lock()
+            .expect("lock")
+            .execute_batch("DROP TRIGGER reject_assistant")
+            .expect("remove failure trigger");
+
+        let conversation = store
+            .create_conversation(None)
+            .expect("create conversation");
+        let assistant_id = store
+            .begin_assistant_message(&conversation.id)
+            .expect("begin assistant");
+        for invalid in [MessageStatus::Streaming, MessageStatus::Interrupted] {
+            assert!(store
+                .finalize_assistant_message(assistant_id, invalid, "bad", None, None, None)
+                .is_err());
+        }
+        assert!(store
+            .flush_assistant_partial(assistant_id, "still streaming")
+            .is_ok());
+        store
+            .finalize_assistant_message(
+                assistant_id,
+                MessageStatus::Complete,
+                "complete",
+                None,
+                None,
+                None,
+            )
+            .expect("finalize");
+        assert!(store
+            .flush_assistant_partial(assistant_id, "too late")
+            .is_err());
+    }
+
+    #[test]
+    fn rename_and_params_are_persisted() {
+        let (_directory, store) = store();
+        let conversation = store
+            .create_conversation(None)
+            .expect("create conversation");
+        store
+            .rename(&conversation.id, "Renamed")
+            .expect("rename conversation");
+        store
+            .set_params(
+                &conversation.id,
+                &serde_json::json!({
+                    "temperature": 0.4,
+                    "max_tokens": 128
+                }),
+            )
+            .expect("set params");
+        let persisted = store
+            .get_conversation(&conversation.id)
+            .expect("read conversation");
+        assert_eq!(persisted.title, "Renamed");
+        assert_eq!(
+            serde_json::from_str::<Value>(&persisted.params_json).expect("decode params"),
+            serde_json::json!({ "temperature": 0.4, "max_tokens": 128 })
+        );
     }
 
     #[test]

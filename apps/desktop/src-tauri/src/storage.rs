@@ -29,6 +29,7 @@ pub struct StorageInfo {
     pub total_bytes: u64,
     pub chat_conversation_count: u64,
     pub chat_file_size_bytes: u64,
+    pub chat_storage_error: Option<String>,
 }
 
 pub struct ModelFiles {
@@ -178,6 +179,7 @@ pub fn storage_info(data_dir: &Path, catalog_data: &Catalog) -> Result<StorageIn
         total_bytes,
         chat_conversation_count: 0,
         chat_file_size_bytes: 0,
+        chat_storage_error: None,
     })
 }
 

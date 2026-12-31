@@ -27,6 +27,8 @@ import {
   openModelFileFolder,
   openModelFolder,
   removeRuntime,
+  resetChatStorage,
+  retryChatStorage,
   resetCatalog,
   setCatalogRefreshConsent,
   setOfflineMode,
@@ -124,6 +126,9 @@ export function SettingsView({
   const [deleteAllChatsOpen, setDeleteAllChatsOpen] = useState(false);
   const [deletingAllChats, setDeletingAllChats] = useState(false);
   const [deleteAllChatsError, setDeleteAllChatsError] = useState<string | null>(null);
+  const [resetChatStorageOpen, setResetChatStorageOpen] = useState(false);
+  const [resettingChatStorage, setResettingChatStorage] = useState(false);
+  const [chatStorageActionError, setChatStorageActionError] = useState<string | null>(null);
   const [deletingRuntime, setDeletingRuntime] = useState<RuntimeStorageEntry | null>(null);
   const [removingRuntime, setRemovingRuntime] = useState(false);
   const [runtimeRemoveError, setRuntimeRemoveError] = useState<string | null>(null);
@@ -332,8 +337,28 @@ export function SettingsView({
       await refreshStorageInfo();
     } catch (error) {
       setDeleteAllChatsError(t.storage.deleteAllChatsFailed(errorMessage(error)));
+      await refreshStorageInfo();
     } finally {
       setDeletingAllChats(false);
+    }
+  };
+
+  const recoverChatStorage = async (reset: boolean) => {
+    setResettingChatStorage(true);
+    setChatStorageActionError(null);
+    try {
+      if (reset) {
+        await resetChatStorage();
+        setResetChatStorageOpen(false);
+      } else {
+        await retryChatStorage();
+      }
+      await refreshStorageInfo();
+    } catch (error) {
+      setChatStorageActionError(errorMessage(error));
+      await refreshStorageInfo();
+    } finally {
+      setResettingChatStorage(false);
     }
   };
 
@@ -487,6 +512,36 @@ export function SettingsView({
           <Skeleton role="status" aria-label={t.storage.loading} className="h-8 w-full" />
         ) : storageInfo ? (
           <>
+            {storageInfo.chatStorageError && (
+              <div className="flex flex-col items-start gap-2 rounded-lg border border-destructive/40 p-3">
+                <p role="alert" className="text-sm text-destructive">
+                  {t.storage.chatStorageFailed(storageInfo.chatStorageError)}
+                </p>
+                {chatStorageActionError && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t.storage.chatStorageRecoveryFailed(chatStorageActionError)}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => void recoverChatStorage(false)}
+                    disabled={resettingChatStorage}
+                  >
+                    {resettingChatStorage
+                      ? t.storage.recoveringChatStorage
+                      : t.storage.retryChatStorage}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    onClick={() => setResetChatStorageOpen(true)}
+                    disabled={resettingChatStorage}
+                  >
+                    {t.storage.resetChatStorage}
+                  </Button>
+                </div>
+              </div>
+            )}
             <p className="text-sm text-muted-foreground">{t.storage.folder}</p>
             <code className="select-all break-all rounded-lg bg-muted px-3 py-2 font-mono text-xs text-foreground">
               {storageInfo.modelFolder}
@@ -800,6 +855,37 @@ export function SettingsView({
               disabled={deletingAllChats}
             >
               {t.storage.confirmDeleteAllChats}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={resetChatStorageOpen}
+        onOpenChange={(open) => {
+          if (!open && !resettingChatStorage) setResetChatStorageOpen(false);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t.storage.resetChatStorageTitle}</DialogTitle>
+            <DialogDescription>{t.storage.resetChatStorageDescription}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setResetChatStorageOpen(false)}
+              disabled={resettingChatStorage}
+            >
+              {t.storage.cancelDeleteAllChats}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void recoverChatStorage(true)}
+              disabled={resettingChatStorage}
+            >
+              {resettingChatStorage
+                ? t.storage.recoveringChatStorage
+                : t.storage.confirmResetChatStorage}
             </Button>
           </DialogFooter>
         </DialogContent>

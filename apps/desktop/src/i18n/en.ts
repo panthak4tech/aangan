@@ -350,6 +350,17 @@ export const en = {
         cancelDeleteAllChats: "Keep chats",
         confirmDeleteAllChats: "Delete all chats",
         deleteAllChatsFailed: (reason: string) => `Couldn't delete chats: ${reason}`,
+        chatStorageFailed: (reason: string) =>
+          `Chat storage is unavailable. Existing chat files have not been replaced: ${reason}`,
+        retryChatStorage: "Retry chat storage",
+        resetChatStorage: "Reset chat storage",
+        resetChatStorageTitle: "Reset chat storage?",
+        resetChatStorageDescription:
+          "This permanently deletes the current chat database and all saved conversations, then creates a new database.",
+        confirmResetChatStorage: "Delete database and reset",
+        recoveringChatStorage: "Working…",
+        chatStorageRecoveryFailed: (reason: string) =>
+          `Couldn't recover chat storage: ${reason}`,
         models: "Downloaded models",
         partials: "Incomplete downloads",
         runtimes: "Installed runtimes",

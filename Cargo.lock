@@ -6,6 +6,7 @@ version = 4
 name = "aangan-chat"
 version = "0.5.4"
 dependencies = [
+ "fs4",
  "rusqlite",
  "serde",
  "serde_json",
@@ -37,6 +38,7 @@ dependencies = [
  "fs4",
  "hwprobe",
  "minisign-verify",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

@@ -426,6 +426,16 @@ export async function deleteAllChats(): Promise<void> {
   return invoke<void>("chat_delete_all");
 }
 
+export async function retryChatStorage(): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_storage_retry");
+}
+
+export async function resetChatStorage(): Promise<void> {
+  if (!inTauri) throw new Error("Chat storage is available only in the desktop app.");
+  return invoke<void>("chat_storage_reset");
+}
+
 function safeChatFilename(title: string, extension: "md" | "json"): string {
   const cleaned = Array.from(title)
     .filter((character) => {

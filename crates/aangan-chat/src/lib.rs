@@ -43,6 +43,10 @@ pub enum ChatEvent {
     Started {
         request_id: String,
     },
+    Conversation {
+        #[serde(rename = "conversationId")]
+        conversation_id: String,
+    },
     Delta {
         text: String,
     },
@@ -280,6 +284,13 @@ mod tests {
         assert_eq!(value["type"], "error");
         assert_eq!(value["kind"], "contextFull");
         assert_eq!(value["message"], "Context limit reached.");
+
+        let conversation = serde_json::to_value(ChatEvent::Conversation {
+            conversation_id: "conversation-1".into(),
+        })
+        .unwrap();
+        assert_eq!(conversation["type"], "conversation");
+        assert_eq!(conversation["conversationId"], "conversation-1");
     }
 
     #[test]
