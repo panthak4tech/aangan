@@ -998,6 +998,47 @@ pub async fn chat_export(
     .await
 }
 
+fn parse_tokenize_count(body: &Value) -> Option<usize> {
+    if let Some(tokens) = body.get("tokens").and_then(Value::as_array) {
+        return Some(tokens.len());
+    }
+    body.get("tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| body.get("token_count").and_then(Value::as_u64))
+        .and_then(|tokens| usize::try_from(tokens).ok())
+}
+
+#[tauri::command]
+pub async fn chat_tokenize(
+    text: String,
+    supervisor: State<'_, Arc<RuntimeSupervisor>>,
+) -> Result<usize, String> {
+    let endpoint = supervisor
+        .endpoint()
+        .ok_or_else(|| "The llama-server runtime is not ready.".to_string())?;
+    let loopback_url = endpoint
+        .base_url
+        .strip_suffix("/v1")
+        .unwrap_or(&endpoint.base_url);
+    let client = LoopbackClient::new(loopback_url)
+        .map_err(|error| format!("Invalid loopback endpoint: {error:?}"))?;
+    let response = client
+        .post_json("tokenize", &endpoint.key, &json!({ "content": text }))
+        .await
+        .map_err(|error| format!("Could not tokenize text: {error:?}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("llama-server returned HTTP {status}: {body}"));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|error| format!("Could not read tokenize response: {error}"))?;
+    parse_tokenize_count(&body)
+        .ok_or_else(|| "The tokenize response did not contain a token count.".to_string())
+}
+
 #[tauri::command]
 pub async fn chat_send(
     request: ChatRequest,
@@ -1526,5 +1567,19 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event, ChatEvent::Timings { .. }))
         );
+    }
+
+    #[test]
+    fn tokenize_response_accepts_array_or_count() {
+        assert_eq!(
+            parse_tokenize_count(&json!({ "tokens": [1, 2, 3] })),
+            Some(3)
+        );
+        assert_eq!(parse_tokenize_count(&json!({ "tokens": 17 })), Some(17));
+        assert_eq!(
+            parse_tokenize_count(&json!({ "token_count": 23 })),
+            Some(23)
+        );
+        assert_eq!(parse_tokenize_count(&json!({ "tokens": "unknown" })), None);
     }
 }

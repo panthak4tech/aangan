@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getDevPreset, getFailScans } from "./devPreset";
@@ -10,6 +10,8 @@ import type {
   ChatConversationSummary,
   CatalogInfo,
   CatalogRefreshResult,
+  ChatEvent,
+  ChatRequest,
   CtxPoint,
   DeleteStorageResult,
   DownloadProgress,
@@ -378,6 +380,26 @@ export async function openModelFolder(): Promise<void> {
 export async function getStorageInfo(): Promise<StorageInfo> {
   if (!inTauri) throw new Error("Model storage is available only in the desktop app.");
   return invoke<StorageInfo>("get_storage_info");
+}
+
+export async function tokenizeChatText(text: string): Promise<number> {
+  if (!inTauri) return Math.ceil(text.length / 4);
+  return invoke<number>("chat_tokenize", { text });
+}
+
+export async function sendChat(
+  request: ChatRequest,
+  onEvent: (event: ChatEvent) => void,
+): Promise<string> {
+  if (!inTauri) throw new Error("Chat is available only in the desktop app.");
+  const channel = new Channel<ChatEvent>();
+  channel.onmessage = onEvent;
+  return invoke<string>("chat_send", { request, onEvent: channel });
+}
+
+export async function stopChat(requestId: string): Promise<void> {
+  if (!inTauri) return;
+  return invoke<void>("chat_stop", { requestId });
 }
 
 export async function listChatConversations(): Promise<ChatConversationSummary[]> {

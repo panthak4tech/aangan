@@ -16,6 +16,7 @@ import { ModelDetailDialog } from "./models/ModelDetailDialog";
 import { FirstRunWizard } from "./wizard/FirstRunWizard";
 import { NetworkStatusChip } from "./NetworkStatusChip";
 import { RuntimesView } from "./views/RuntimesView";
+import { ChatView } from "./views/ChatView";
 
 export function AppShell() {
   return (
@@ -102,6 +103,7 @@ function AppShellContent() {
                       <ScanView profile={profile} scanning={scanning} scanError={scanError} onRescan={rescan} />
                     )}
                     {view === "models" && <ModelsView profile={profile} onOpenModel={setSelected} />}
+                    {view === "chat" && <ChatView onGoToModels={() => setView("models")} />}
                     <RuntimesView active={view === "runtimes"} />
                     {view === "settings" && (
                       <SettingsView
