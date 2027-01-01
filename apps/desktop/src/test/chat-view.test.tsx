@@ -233,6 +233,13 @@ describe("ChatView", () => {
     render(<ChatView onGoToModels={() => undefined} />);
     await screen.findByText("partial");
     fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+    expect(await screen.findByRole("dialog")).toHaveTextContent("permanently discard 1 later exchange");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sendChat).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry and discard later messages" }));
     await waitFor(() => expect(sendChat).toHaveBeenCalledOnce());
 
     const request = vi.mocked(sendChat).mock.calls[0][0] as ChatRequest;
@@ -240,6 +247,38 @@ describe("ChatView", () => {
     expect(request.messages.filter((item) => item.role === "user")).toEqual([
       { role: "user", content: "Retry this exchange" },
     ]);
+  });
+
+  it("checks retry context against the retry prefix, not later history or the draft", async () => {
+    const messages = [
+      message(5, "user", "Retry this exchange"),
+      message(6, "assistant", "stopped reply", "stopped"),
+      message(7, "user", "Later exchange"),
+      {
+        ...message(8, "assistant", "later reply"),
+        prompt_tokens: 3900,
+        completion_tokens: 100,
+      },
+    ];
+    vi.mocked(listChatConversations).mockResolvedValue([summary("conversation-a", "A")]);
+    vi.mocked(getChatConversation).mockResolvedValue(conversation("conversation-a", "A", messages));
+    vi.mocked(tokenizeChatText).mockResolvedValue(3900);
+    render(<ChatView onGoToModels={() => undefined} />);
+    await screen.findByText("stopped reply");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Chat message" }), {
+      target: { value: "Unrelated unsent draft" },
+    });
+    await waitFor(() => expect(screen.getByText(/7,900 \/ 4,096 tokens/i)).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry and discard later messages" }));
+    await waitFor(() => expect(sendChat).toHaveBeenCalledOnce());
+
+    const request = vi.mocked(sendChat).mock.calls[0][0] as ChatRequest;
+    expect(request.retry_message_id).toBe(5);
+    expect(request.messages).toEqual([{ role: "user", content: "Retry this exchange" }]);
   });
 
   it("discards obsolete conversation loads and their settings", async () => {
@@ -279,6 +318,36 @@ describe("ChatView", () => {
     expect(screen.getByLabelText("Max reply length")).toHaveValue(80);
   });
 
+  it("preserves the draft and load error when creating a conversation fails to load", async () => {
+    vi.mocked(createChatConversation).mockResolvedValue(summary("conversation-a", "A"));
+    vi.mocked(getChatConversation).mockRejectedValue(new Error("conversation load failed"));
+    render(<ChatView onGoToModels={() => undefined} />);
+    const draft = await screen.findByRole("textbox", { name: "Chat message" });
+    await screen.findByText("Say hello");
+    fireEvent.change(draft, { target: { value: "Keep my unsent message" } });
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("conversation load failed");
+    expect(draft).toHaveValue("Keep my unsent message");
+  });
+
+  it("refreshes stored conversations when returning to Chat", async () => {
+    vi.mocked(listChatConversations)
+      .mockResolvedValueOnce([summary("conversation-a", "A")])
+      .mockResolvedValueOnce([]);
+    vi.mocked(getChatConversation).mockResolvedValue(conversation("conversation-a", "A", [
+      message(1, "user", "Deleted while in Settings"),
+    ]));
+    const { rerender } = render(<ChatView active onGoToModels={() => undefined} />);
+    expect(await screen.findByText("Deleted while in Settings")).toBeTruthy();
+
+    rerender(<ChatView active={false} onGoToModels={() => undefined} />);
+    rerender(<ChatView active onGoToModels={() => undefined} />);
+    await waitFor(() => expect(listChatConversations).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Say hello")).toBeTruthy();
+    expect(screen.queryByText("Deleted while in Settings")).toBeNull();
+  });
+
   it("discards cancelled setting drafts and keeps the dialog open when saving fails", async () => {
     vi.mocked(listChatConversations).mockResolvedValue([summary("conversation-a", "A")]);
     vi.mocked(getChatConversation).mockResolvedValue({
@@ -312,10 +381,67 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("does not apply an old settings save to a newly selected conversation", async () => {
+    let resolvePrompt: (() => void) | undefined;
+    const pendingPrompt = new Promise<void>((resolve) => {
+      resolvePrompt = resolve;
+    });
+    vi.mocked(listChatConversations).mockResolvedValue([
+      summary("conversation-a", "A"),
+      summary("conversation-b", "B"),
+    ]);
+    vi.mocked(getChatConversation).mockImplementation(async (id) => ({
+      ...conversation(id, id),
+      system_prompt: id === "conversation-a" ? "A prompt" : "B prompt",
+      params_json: JSON.stringify(
+        id === "conversation-a"
+          ? { temperature: 0.2, max_tokens: 32 }
+          : { temperature: 0.8, max_tokens: 160 },
+      ),
+    }));
+    vi.mocked(setChatSystemPrompt).mockReturnValueOnce(pendingPrompt);
+    render(<ChatView onGoToModels={() => undefined} />);
+    await screen.findByText("Ready");
+    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    expect(screen.getByRole("textbox", { name: "System prompt" })).toHaveValue("A prompt");
+    fireEvent.change(screen.getByRole("textbox", { name: "System prompt" }), {
+      target: { value: "Changed A" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(setChatSystemPrompt).toHaveBeenCalledWith("conversation-a", "Changed A"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByText("B", { selector: "span.truncate" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "System" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    expect(screen.getByRole("textbox", { name: "System prompt" })).toHaveValue("B prompt");
+
+    await act(async () => {
+      resolvePrompt?.();
+    });
+    await waitFor(() => expect(setChatParams).toHaveBeenCalledWith("conversation-a", 0.2, 32));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "System prompt" })).toHaveValue("B prompt");
+    expect(screen.getByLabelText("Temperature")).toHaveValue(0.8);
+    expect(screen.getByLabelText("Max reply length")).toHaveValue(160);
+  });
+
   it("restores the draft and removes optimistic rows when chat_send rejects", async () => {
     vi.mocked(listChatConversations).mockResolvedValue([summary("conversation-a", "A")]);
-    vi.mocked(getChatConversation).mockResolvedValue(conversation("conversation-a", "A"));
-    vi.mocked(sendChat).mockRejectedValue(new Error("storage unavailable"));
+    let resolveReload: ((value: ChatConversation) => void) | undefined;
+    let reloadPending = false;
+    vi.mocked(getChatConversation).mockImplementation((id) => {
+      if (reloadPending) {
+        return new Promise((resolve) => {
+          resolveReload = resolve;
+        });
+      }
+      return Promise.resolve(conversation(id, "A"));
+    });
+    vi.mocked(sendChat).mockImplementation(async () => {
+      reloadPending = true;
+      throw new Error("storage unavailable");
+    });
     vi.mocked(tokenizeChatText).mockResolvedValue(1);
     render(<ChatView onGoToModels={() => undefined} />);
 
@@ -324,9 +450,55 @@ describe("ChatView", () => {
     fireEvent.keyDown(draft, { key: "Enter" });
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("storage unavailable"));
-    expect(draft).toHaveValue("Keep this draft");
+    expect(await screen.findByRole("button", { name: "Saving..." })).toBeDisabled();
+    expect(resolveReload).toBeDefined();
+    await act(async () => {
+      resolveReload?.(conversation("conversation-a", "A"));
+    });
+    await waitFor(() => expect(draft).toHaveValue("Keep this draft"));
     expect(screen.getByRole("log")).toHaveAttribute("aria-busy", "false");
     expect(screen.queryByRole("article")).toBeNull();
+  });
+
+  it("keeps the send guard until a terminal conversation reload completes", async () => {
+    let emit: ((event: ChatEvent) => void) | undefined;
+    let resolveReload: ((value: ChatConversation) => void) | undefined;
+    let reloadPending = false;
+    vi.mocked(listChatConversations).mockResolvedValue([summary("conversation-a", "A")]);
+    vi.mocked(getChatConversation).mockImplementation((id) => {
+      if (reloadPending) {
+        return new Promise((resolve) => {
+          resolveReload = resolve;
+        });
+      }
+      return Promise.resolve(conversation(id, "A"));
+    });
+    vi.mocked(sendChat).mockImplementation(async (_request, onEvent) => {
+      emit = onEvent;
+      return "request-1";
+    });
+    vi.mocked(tokenizeChatText).mockResolvedValue(1);
+    render(<ChatView onGoToModels={() => undefined} />);
+
+    const draft = await screen.findByRole("textbox", { name: "Chat message" });
+    fireEvent.change(draft, { target: { value: "First request" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await waitFor(() => expect(sendChat).toHaveBeenCalledOnce());
+    reloadPending = true;
+    act(() => emit?.({ type: "finished", reason: "stop" }));
+    expect(await screen.findByRole("button", { name: "Saving..." })).toBeDisabled();
+    expect(sendChat).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      resolveReload?.(conversation("conversation-a", "A", [
+        message(10, "user", "First request"),
+        message(11, "assistant", "First answer"),
+      ]));
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeDisabled());
+    fireEvent.change(draft, { target: { value: "Second request" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(2));
   });
 
   it("guards concurrent first sends and releases the guard after setup failure", async () => {

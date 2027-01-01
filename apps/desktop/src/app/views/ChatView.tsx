@@ -70,6 +70,27 @@ function parseParams(paramsJson: string): { temperature: number | null; max_toke
   }
 }
 
+function estimateHistoryUsage(messages: readonly StoredChatMessage[]) {
+  let lastCompleteIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "assistant" && message.status === "complete") {
+      lastCompleteIndex = index;
+      break;
+    }
+  }
+  const lastComplete = lastCompleteIndex >= 0 ? messages[lastCompleteIndex] : null;
+  const usageCoversHistory = lastComplete?.prompt_tokens != null
+    && lastComplete.completion_tokens != null;
+  const measured = usageCoversHistory && lastComplete
+    ? (lastComplete.prompt_tokens ?? 0) + (lastComplete.completion_tokens ?? 0)
+    : 0;
+  const unmeasured = messages
+    .slice(usageCoversHistory ? lastCompleteIndex + 1 : 0)
+    .reduce((tokens, message) => tokens + Math.ceil(message.content.length / 4), 0);
+  return { tokens: measured + unmeasured, approximate: unmeasured > 0 };
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -118,6 +139,7 @@ export function ChatView({
   const [draftTokens, setDraftTokens] = useState(0);
   const [draftApproximate, setDraftApproximate] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
   const [liveTokensPerSecond, setLiveTokensPerSecond] = useState<number | null>(null);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -134,6 +156,7 @@ export function ChatView({
   const [renameTarget, setRenameTarget] = useState<ChatConversationSummary | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ChatConversationSummary | null>(null);
+  const [retryTarget, setRetryTarget] = useState<{ userMessageId: number; text: string; laterExchanges: number } | null>(null);
   const [linkTarget, setLinkTarget] = useState<string | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -143,6 +166,8 @@ export function ChatView({
   const draftInput = useRef<HTMLTextAreaElement | null>(null);
   const selectedConversationId = useRef<string | null>(null);
   const conversationLoadVersion = useRef(0);
+  const systemDialogVersion = useRef(0);
+  const previouslyActive = useRef(active);
   const tokenizationVersion = useRef(0);
   const inFlightRequest = useRef<symbol | null>(null);
   const stopWhenStarted = useRef(false);
@@ -182,6 +207,12 @@ export function ChatView({
   };
 
   const selectConversation = (id: string) => {
+    if (selectedConversationId.current !== id) {
+      systemDialogVersion.current += 1;
+      setSystemOpen(false);
+      setSettingsError(null);
+      setRetryTarget(null);
+    }
     selectedConversationId.current = id;
     const version = ++conversationLoadVersion.current;
     setConversation(null);
@@ -204,9 +235,10 @@ export function ChatView({
         else unlisten = stopListening;
       })
       .catch((reason) => active && setError(errorText(reason)));
+    const initialConversationVersion = conversationLoadVersion.current;
     void listChatConversations()
       .then(async (items) => {
-        if (!active) return;
+        if (!active || conversationLoadVersion.current !== initialConversationVersion) return;
         setConversations(items);
         if (items[0]) {
           selectedConversationId.current = items[0].id;
@@ -267,11 +299,52 @@ export function ChatView({
   }, [draft, runtime.state.kind, runtime.port, runtime.sessionId, runtime.ctx]);
 
   useEffect(() => {
-    if (active) return;
-    setSystemOpen(false);
-    setRenameTarget(null);
-    setDeleteTarget(null);
-    setLinkTarget(null);
+    if (!active) {
+      previouslyActive.current = false;
+      systemDialogVersion.current += 1;
+      setSystemOpen(false);
+      setRenameTarget(null);
+      setDeleteTarget(null);
+      setRetryTarget(null);
+      setLinkTarget(null);
+      return;
+    }
+    if (previouslyActive.current) return;
+    previouslyActive.current = true;
+    let cancelled = false;
+    const selectionVersion = conversationLoadVersion.current;
+    void (async () => {
+      const items = await listChatConversations();
+      if (cancelled || conversationLoadVersion.current !== selectionVersion) return;
+      setConversations(items);
+      const currentId = selectedConversationId.current;
+      const nextId = items.some((item) => item.id === currentId)
+        ? currentId
+        : items[0]?.id ?? null;
+      if (!nextId) {
+        selectedConversationId.current = null;
+        ++conversationLoadVersion.current;
+        setConversation(null);
+        setConversationLoading(false);
+        setSystemPrompt("");
+        setTemperature(null);
+        setMaxTokens(null);
+        return;
+      }
+      const changed = nextId !== currentId;
+      selectedConversationId.current = nextId;
+      const version = ++conversationLoadVersion.current;
+      if (changed) {
+        setConversation(null);
+        setConversationLoading(true);
+      }
+      await loadConversation(nextId, version);
+    })().catch((reason) => {
+      if (!cancelled) setError(errorText(reason));
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [active]);
 
   useEffect(() => {
@@ -282,25 +355,7 @@ export function ChatView({
 
   const total = runtime.ctx ?? 0;
   const historyUsage = useMemo(() => {
-    const messages = conversation?.messages ?? EMPTY_MESSAGES;
-    let lastCompleteIndex = -1;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (message.role === "assistant" && message.status === "complete") {
-        lastCompleteIndex = index;
-        break;
-      }
-    }
-    const lastComplete = lastCompleteIndex >= 0 ? messages[lastCompleteIndex] : null;
-    const usageCoversHistory = lastComplete?.prompt_tokens != null
-      && lastComplete.completion_tokens != null;
-    const measured = usageCoversHistory && lastComplete
-      ? (lastComplete.prompt_tokens ?? 0) + (lastComplete.completion_tokens ?? 0)
-      : 0;
-    const unmeasured = messages
-      .slice(usageCoversHistory ? lastCompleteIndex + 1 : 0)
-      .reduce((tokens, message) => tokens + Math.ceil(message.content.length / 4), 0);
-    return { tokens: measured + unmeasured, approximate: unmeasured > 0 };
+    return estimateHistoryUsage(conversation?.messages ?? EMPTY_MESSAGES);
   }, [conversation?.messages]);
   const used = historyUsage.tokens + draftTokens;
   const approximateContext = historyUsage.approximate || draftApproximate;
@@ -331,7 +386,8 @@ export function ChatView({
         await setChatSystemPrompt(summary.id, systemPrompt);
       }
       await refreshConversations();
-      await selectConversation(summary.id);
+      const selected = await selectConversation(summary.id);
+      if (!selected) return;
       setDraft("");
       setError(null);
       if (window.innerWidth < 1001) setSidebarOpen(false);
@@ -346,15 +402,41 @@ export function ChatView({
     const text = retry?.text ?? draft.trim();
     if (!text) return;
     if (runtime.state.kind !== "ready") return;
-    if (contextFull) {
+    if (!retry && contextFull) {
       setError("Context is full. Start a new chat.");
       return;
     }
+    if (retry) {
+      const retryIndex = conversation?.messages.findIndex((message) =>
+        message.id === retry.userMessageId && message.role === "user") ?? -1;
+      if (retryIndex < 0 || !conversation) {
+        setError("The message selected for retry is no longer available.");
+        return;
+      }
+      const retryHistory = conversation.messages.slice(0, retryIndex + 1);
+      if (total > 0 && estimateHistoryUsage(retryHistory).tokens + CONTEXT_RESERVE > total) {
+        setError("Context is full. Start a new chat.");
+        return;
+      }
+    }
 
     const requestToken = Symbol("chat-request");
+    let terminalReceived = false;
+    const releaseRequest = () => {
+      if (inFlightRequest.current !== requestToken) return;
+      inFlightRequest.current = null;
+      stopWhenStarted.current = false;
+      streamingConversationId.current = null;
+      streamingAssistant.current = null;
+      setGenerating(false);
+      setReconciling(false);
+      setLiveTokensPerSecond(null);
+      setRequestId(null);
+    };
     inFlightRequest.current = requestToken;
     stopWhenStarted.current = false;
     setGenerating(true);
+    setReconciling(false);
     setLiveTokensPerSecond(null);
     setRequestId(null);
     setError(null);
@@ -443,7 +525,7 @@ export function ChatView({
       if (draftInput.current) draftInput.current.style.height = "auto";
 
       await sendChat(request, (event: ChatEvent) => {
-        if (inFlightRequest.current !== requestToken) return;
+        if (inFlightRequest.current !== requestToken || terminalReceived) return;
         if (event.type === "started") {
           setRequestId(event.request_id);
           if (stopWhenStarted.current) void stopChat(event.request_id).catch((reason) => setError(errorText(reason)));
@@ -485,11 +567,10 @@ export function ChatView({
           } : current);
         }
         if (event.type === "finished" || event.type === "stopped" || event.type === "error") {
-          inFlightRequest.current = null;
+          terminalReceived = true;
           stopWhenStarted.current = false;
-          streamingConversationId.current = null;
-          streamingAssistant.current = null;
           setGenerating(false);
+          setReconciling(true);
           setLiveTokensPerSecond(null);
           setRequestId(null);
           if (event.type === "error") setError(event.message);
@@ -511,32 +592,43 @@ export function ChatView({
                 }
               }
             })
-            .catch((reason) => setError(errorText(reason)));
+            .catch((reason) => setError(`Couldn't reload the conversation: ${errorText(reason)}`))
+            .finally(releaseRequest);
         }
       });
     } catch (reason) {
-      if (inFlightRequest.current !== requestToken) return;
+      if (inFlightRequest.current !== requestToken || terminalReceived) return;
+      terminalReceived = true;
       setError(errorText(reason));
       setGenerating(false);
+      setReconciling(true);
+      setLiveTokensPerSecond(null);
       setRequestId(null);
-      inFlightRequest.current = null;
       stopWhenStarted.current = false;
-      streamingConversationId.current = null;
-      streamingAssistant.current = null;
       if (active) {
         const selected = selectedConversationId.current === active.id;
-        if (selected) ++conversationLoadVersion.current;
+        const selectionVersion = selected
+          ? ++conversationLoadVersion.current
+          : conversationLoadVersion.current;
         try {
           const persisted = await getChatConversation(active.id);
           const accepted = persisted.messages.some((message) => !initialMessageIds.has(message.id));
-          if (selected && selectedConversationId.current === active.id) {
+          if (
+            selected
+            && selectedConversationId.current === active.id
+            && conversationLoadVersion.current === selectionVersion
+          ) {
             setConversation(persisted);
-            if (!accepted && !retry) shouldRestoreDraft = true;
+            setConversationLoading(false);
+            shouldRestoreDraft = !accepted && !retry;
           }
           await refreshConversations();
         } catch (loadError) {
           setError(`${errorText(reason)}; couldn't reload the conversation: ${errorText(loadError)}`);
-          shouldRestoreDraft = !retry && selected;
+          shouldRestoreDraft = !retry
+            && selected
+            && selectedConversationId.current === active.id
+            && conversationLoadVersion.current === selectionVersion;
         }
       } else {
         shouldRestoreDraft = !retry;
@@ -544,6 +636,7 @@ export function ChatView({
       if (shouldRestoreDraft && (!active || selectedConversationId.current === active.id)) {
         restoreDraftIfEmpty(text);
       }
+      releaseRequest();
     }
   };
 
@@ -576,6 +669,7 @@ export function ChatView({
   }, [active, generating, requestId]);
 
   const openSystemSettings = () => {
+    systemDialogVersion.current += 1;
     setSettingsError(null);
     setSettingsDraft({ systemPrompt, temperature, maxTokens });
     setSystemOpen(true);
@@ -583,6 +677,7 @@ export function ChatView({
 
   const dismissSystemSettings = (open: boolean) => {
     if (!open) {
+      systemDialogVersion.current += 1;
       setSettingsDraft({ systemPrompt, temperature, maxTokens });
       setSettingsError(null);
     }
@@ -591,26 +686,40 @@ export function ChatView({
 
   const saveSystemPrompt = async () => {
     if (!conversation) return;
+    const conversationId = conversation.id;
+    const dialogVersion = systemDialogVersion.current;
+    const savedSettings = { ...settingsDraft };
     try {
-      await setChatSystemPrompt(conversation.id, settingsDraft.systemPrompt);
-      await setChatParams(conversation.id, settingsDraft.temperature, settingsDraft.maxTokens);
-      setSystemPrompt(settingsDraft.systemPrompt);
-      setTemperature(settingsDraft.temperature);
-      setMaxTokens(settingsDraft.maxTokens);
-      setSettingsError(null);
-      setSystemOpen(false);
+      await setChatSystemPrompt(conversationId, savedSettings.systemPrompt);
+      await setChatParams(conversationId, savedSettings.temperature, savedSettings.maxTokens);
+      if (selectedConversationId.current === conversationId) {
+        setSystemPrompt(savedSettings.systemPrompt);
+        setTemperature(savedSettings.temperature);
+        setMaxTokens(savedSettings.maxTokens);
+      }
+      if (
+        systemDialogVersion.current === dialogVersion
+        && selectedConversationId.current === conversationId
+      ) {
+        setSettingsError(null);
+        setSystemOpen(false);
+      }
     } catch (reason) {
-      setSettingsError(`Couldn't save chat settings: ${errorText(reason)}`);
+      if (systemDialogVersion.current === dialogVersion) {
+        setSettingsError(`Couldn't save chat settings: ${errorText(reason)}`);
+      }
       try {
-        const persisted = await getChatConversation(conversation.id);
-        if (selectedConversationId.current === conversation.id) {
+        const persisted = await getChatConversation(conversationId);
+        if (selectedConversationId.current === conversationId) {
           setSystemPrompt(persisted.system_prompt);
           const params = parseParams(persisted.params_json);
           setTemperature(params.temperature);
           setMaxTokens(params.max_tokens);
         }
       } catch (loadError) {
-        setSettingsError(`Couldn't save chat settings: ${errorText(reason)}. Couldn't reload saved settings: ${errorText(loadError)}`);
+        if (systemDialogVersion.current === dialogVersion) {
+          setSettingsError(`Couldn't save chat settings: ${errorText(reason)}. Couldn't reload saved settings: ${errorText(loadError)}`);
+        }
       }
     }
   };
@@ -635,6 +744,20 @@ export function ChatView({
   };
 
   const retry = (userMessageId: number, text: string) => {
+    const messages = conversation?.messages ?? EMPTY_MESSAGES;
+    const index = messages.findIndex((message) => message.id === userMessageId && message.role === "user");
+    if (index < 0) {
+      setError("The message selected for retry is no longer available.");
+      return;
+    }
+    const laterExchanges = messages
+      .slice(index + 1)
+      .filter((message) => message.role === "user")
+      .length;
+    if (laterExchanges > 0) {
+      setRetryTarget({ userMessageId, text, laterExchanges });
+      return;
+    }
     void send({ userMessageId, text });
   };
 
@@ -906,7 +1029,7 @@ export function ChatView({
               className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               rows={1}
               value={draft}
-              disabled={runtime.state.kind !== "ready" || generating || conversationLoading}
+              disabled={runtime.state.kind !== "ready" || generating || reconciling || conversationLoading}
               onChange={(event) => {
                 setDraft(event.target.value);
                 event.target.style.height = "auto";
@@ -923,7 +1046,9 @@ export function ChatView({
                 }
               }}
               placeholder={
-                conversationLoading
+                reconciling
+                  ? "Saving conversation..."
+                  : conversationLoading
                   ? "Loading conversation..."
                   : runtime.state.kind === "ready"
                     ? "Message..."
@@ -936,8 +1061,8 @@ export function ChatView({
                 Stop
               </Button>
             ) : (
-              <Button type="submit" disabled={runtime.state.kind !== "ready" || !draft.trim() || contextFull || conversationLoading}>
-                <Send className="h-4 w-4" />Send
+              <Button type="submit" disabled={runtime.state.kind !== "ready" || !draft.trim() || contextFull || reconciling || conversationLoading}>
+                <Send className="h-4 w-4" />{reconciling ? "Saving..." : "Send"}
               </Button>
             )}
           </div>
@@ -981,6 +1106,32 @@ export function ChatView({
           <DialogFooter>
             <Button variant="outline" onClick={() => dismissSystemSettings(false)}>Cancel</Button>
             <Button onClick={() => void saveSystemPrompt()}>Save</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={retryTarget != null} onOpenChange={(open) => !open && setRetryTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Retry an earlier exchange?</DialogTitle>
+            <DialogDescription>
+              Retrying will permanently discard {retryTarget?.laterExchanges} later{" "}
+              {retryTarget?.laterExchanges === 1 ? "exchange" : "exchanges"} from this conversation.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRetryTarget(null)}>Cancel</Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (!retryTarget) return;
+                const target = retryTarget;
+                setRetryTarget(null);
+                void send(target);
+              }}
+            >
+              Retry and discard later messages
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

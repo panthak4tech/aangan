@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -15,6 +17,11 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 import { open, save } from "@tauri-apps/plugin-dialog";
 
+type CapabilityPermission = string | {
+  identifier: string;
+  allow?: Array<{ url: string }>;
+};
+
 beforeEach(() => {
   Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
   window.localStorage.removeItem("aangan.catalog.subscribedFamilies");
@@ -29,6 +36,21 @@ afterEach(() => {
 });
 
 describe("browser API wrappers", () => {
+  it("authorizes opener URLs while keeping their scope on HTTP and HTTPS", async () => {
+    const capability = JSON.parse(
+      await readFile(resolve(process.cwd(), "src-tauri/capabilities/default.json"), "utf8"),
+    ) as { permissions: CapabilityPermission[] };
+    expect(capability.permissions).toContain("opener:allow-open-url");
+    const urlScope = capability.permissions.find(
+      (permission): permission is Exclude<CapabilityPermission, string> =>
+        typeof permission !== "string" && permission.identifier === "opener:allow-default-urls",
+    );
+    expect(urlScope?.allow?.map(({ url }) => url)).toEqual([
+      "http://*",
+      "https://*",
+    ]);
+  });
+
   it("uses browser fallbacks for chat tokenization and never invokes chat commands", async () => {
     const { sendChat, stopChat, tokenizeChatText } = await import("@/api/api");
 

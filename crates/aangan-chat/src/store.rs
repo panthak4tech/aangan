@@ -1123,6 +1123,103 @@ mod tests {
     }
 
     #[test]
+    fn failed_retries_preserve_messages_and_conversation_settings() {
+        let (_directory, store) = store();
+        let params = serde_json::json!({ "temperature": 0.3, "max_tokens": 96 });
+        let (conversation_id, first_assistant_id) = store
+            .begin_exchange(
+                None,
+                Some("model-a"),
+                Some("stored prompt"),
+                &params,
+                "first question",
+            )
+            .expect("first exchange");
+        store
+            .finalize_assistant_message(
+                first_assistant_id,
+                MessageStatus::Stopped,
+                "partial first reply",
+                None,
+                None,
+                None,
+            )
+            .expect("stop first reply");
+        let (_, second_assistant_id) = store
+            .begin_exchange(
+                Some(&conversation_id),
+                None,
+                None,
+                &params,
+                "second question",
+            )
+            .expect("second exchange");
+        store
+            .finalize_assistant_message(
+                second_assistant_id,
+                MessageStatus::Complete,
+                "second reply",
+                None,
+                None,
+                None,
+            )
+            .expect("complete second reply");
+        store
+            .set_system_prompt(&conversation_id, "saved prompt")
+            .expect("set prompt");
+        store
+            .set_params(&conversation_id, &params)
+            .expect("set params");
+        let original = store
+            .get_conversation(&conversation_id)
+            .expect("snapshot conversation");
+        let first_user_id = original.messages[0].id;
+
+        assert!(store
+            .retry_exchange(
+                &conversation_id,
+                i64::MAX,
+                Some("model-b"),
+                Some("changed prompt"),
+                &serde_json::json!({ "temperature": 1.0 }),
+                "first question",
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .get_conversation(&conversation_id)
+                .expect("conversation after rejected target"),
+            original
+        );
+
+        store
+            .lock()
+            .expect("lock")
+            .execute_batch(
+                "CREATE TRIGGER reject_retry_assistant BEFORE INSERT ON messages
+                 WHEN NEW.role = 'assistant' AND NEW.status = 'streaming'
+                 BEGIN SELECT RAISE(ABORT, 'retry insert rejected'); END;",
+            )
+            .expect("create failure trigger");
+        assert!(store
+            .retry_exchange(
+                &conversation_id,
+                first_user_id,
+                Some("model-b"),
+                Some("changed prompt"),
+                &serde_json::json!({ "temperature": 1.0 }),
+                "first question",
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .get_conversation(&conversation_id)
+                .expect("conversation after rollback"),
+            original
+        );
+    }
+
+    #[test]
     fn exchange_errors_leave_no_partial_rows_or_invalid_final_states() {
         let (_directory, store) = store();
         assert!(store

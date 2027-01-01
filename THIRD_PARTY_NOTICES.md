@@ -54162,7 +54162,7 @@ SPDX-License-Identifier: Unicode-3.0
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
-## zbus 5.19.2
+## zbus 5.19.3
 
 License: MIT
 
@@ -54196,7 +54196,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
-## zbus_macros 5.19.2
+## zbus_macros 5.19.3
 
 License: MIT
 
