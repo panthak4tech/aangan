@@ -103,7 +103,10 @@ function AppShellContent() {
                       <ScanView profile={profile} scanning={scanning} scanError={scanError} onRescan={rescan} />
                     )}
                     {view === "models" && <ModelsView profile={profile} onOpenModel={setSelected} />}
-                    {view === "chat" && <ChatView onGoToModels={() => setView("models")} />}
+                    <ChatView
+                      active={view === "chat"}
+                      onGoToModels={() => setView("models")}
+                    />
                     <RuntimesView active={view === "runtimes"} />
                     {view === "settings" && (
                       <SettingsView

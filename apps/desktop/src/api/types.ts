@@ -128,6 +128,7 @@ export interface ChatRequest {
   temperature: number | null;
   max_tokens: number | null;
   conversation_id: string | null;
+  retry_message_id?: number | null;
 }
 
 export type ChatErrorKind =

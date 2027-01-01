@@ -4,7 +4,12 @@ import { listen } from "@tauri-apps/api/event";
 import packageMetadata from "../../package.json";
 import { APP_INFO, MODELS, PRESETS } from "@/api/presets";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => {
+  class MockChannel<T> {
+    onmessage: ((message: T) => void) | undefined;
+  }
+  return { Channel: MockChannel, invoke: vi.fn() };
+});
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
@@ -24,6 +29,57 @@ afterEach(() => {
 });
 
 describe("browser API wrappers", () => {
+  it("uses browser fallbacks for chat tokenization and never invokes chat commands", async () => {
+    const { sendChat, stopChat, tokenizeChatText } = await import("@/api/api");
+
+    await expect(tokenizeChatText("12345")).resolves.toBe(2);
+    await expect(sendChat({
+      messages: [{ role: "user", content: "hello" }],
+      temperature: null,
+      max_tokens: null,
+      conversation_id: null,
+    }, () => undefined)).rejects.toThrow("Chat is available only in the desktop app.");
+    await expect(stopChat("request-1")).resolves.toBeUndefined();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("wires desktop chat API commands and forwards channel messages", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(12).mockResolvedValueOnce("request-1");
+    const { sendChat, stopChat, tokenizeChatText } = await import("@/api/api");
+    const received: unknown[] = [];
+    const request = {
+      messages: [{ role: "user" as const, content: "hello" }],
+      temperature: null,
+      max_tokens: null,
+      conversation_id: "conversation-1",
+    };
+
+    await expect(tokenizeChatText("hello")).resolves.toBe(12);
+    await expect(sendChat(request, (event) => received.push(event))).resolves.toBe("request-1");
+    const invokeArgs = vi.mocked(invoke).mock.calls[1][1];
+    if (!invokeArgs || Array.isArray(invokeArgs) || !("onEvent" in invokeArgs)) {
+      throw new Error("chat_send did not receive a Tauri channel");
+    }
+    const channel = invokeArgs.onEvent as {
+      onmessage: ((event: unknown) => void) | undefined;
+    };
+    const event = { type: "delta", text: "hello" };
+    channel.onmessage?.(event);
+    await stopChat("request-1");
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "chat_tokenize", { text: "hello" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "chat_send", {
+      request,
+      onEvent: expect.anything(),
+    });
+    expect(received).toEqual([event]);
+    expect(invoke).toHaveBeenNthCalledWith(3, "chat_stop", { requestId: "request-1" });
+  });
+
   it("uses the desktop package version for About metadata", () => {
     expect(APP_INFO.version).toBe(packageMetadata.version);
   });

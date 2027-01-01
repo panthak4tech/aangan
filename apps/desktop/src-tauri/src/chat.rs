@@ -196,6 +196,7 @@ struct ChatRun {
     system_prompt: Option<String>,
     params: Value,
     user_content: String,
+    retry_message_id: Option<i64>,
     base_url: String,
     api_key: String,
     events: Arc<ChatEventSink>,
@@ -268,6 +269,7 @@ impl ChatManager {
         );
         let body = build_request_body(&request);
         let conversation_id = request.conversation_id;
+        let retry_message_id = request.retry_message_id;
         let system_prompt = request
             .messages
             .iter()
@@ -296,6 +298,7 @@ impl ChatManager {
             system_prompt,
             params,
             user_content,
+            retry_message_id,
             base_url: endpoint.base_url,
             api_key: endpoint.key,
             events: Arc::clone(&events),
@@ -393,17 +396,29 @@ async fn run_chat(mut chat: ChatRun) {
     let system_prompt = chat.system_prompt.clone();
     let params = chat.params.clone();
     let user_content = chat.user_content.clone();
+    let retry_message_id = chat.retry_message_id;
     let pending = Arc::clone(&chat.pending);
     let cancelled = Arc::clone(&chat.cancelled);
     let cancelled_for_exchange = Arc::clone(&cancelled);
     let exchange = tokio::task::spawn_blocking(move || {
-        let exchange = store.begin_exchange(
-            conversation_id.as_deref(),
-            model_id.as_deref(),
-            system_prompt.as_deref(),
-            &params,
-            &user_content,
-        )?;
+        let exchange = match (conversation_id.as_deref(), retry_message_id) {
+            (Some(conversation_id), Some(user_message_id)) => store.retry_exchange(
+                conversation_id,
+                user_message_id,
+                model_id.as_deref(),
+                system_prompt.as_deref(),
+                &params,
+                &user_content,
+            )?,
+            (None, Some(_)) => return Err("retry requires an existing conversation".into()),
+            (conversation_id, None) => store.begin_exchange(
+                conversation_id,
+                model_id.as_deref(),
+                system_prompt.as_deref(),
+                &params,
+                &user_content,
+            )?,
+        };
         let mut pending = pending
             .lock()
             .map_err(|_| "Chat state is unavailable.".to_string())?;

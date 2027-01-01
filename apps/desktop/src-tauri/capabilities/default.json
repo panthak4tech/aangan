@@ -10,6 +10,13 @@
     "dialog:allow-open",
     "opener:allow-reveal-item-in-dir",
     {
+      "identifier": "opener:allow-default-urls",
+      "allow": [
+        { "url": "http://*" },
+        { "url": "https://*" }
+      ]
+    },
+    {
       "identifier": "opener:allow-open-path",
       "allow": [
         { "path": "$LOCALDATA/Aangan" },
