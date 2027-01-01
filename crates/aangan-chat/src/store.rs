@@ -478,6 +478,70 @@ impl ChatStore {
         Ok((id, message_id))
     }
 
+    pub fn retry_exchange(
+        &self,
+        conversation_id: &str,
+        user_message_id: i64,
+        model_id: Option<&str>,
+        system_prompt: Option<&str>,
+        params: &Value,
+        user_content: &str,
+    ) -> Result<(String, i64), String> {
+        let encoded_params = serde_json::to_string(params)
+            .map_err(|error| format!("could not encode chat parameters: {error}"))?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(database_error)?;
+        let stored_content = transaction
+            .query_row(
+                "SELECT content FROM messages
+                 WHERE id = ?1 AND conversation_id = ?2 AND role = 'user'",
+                rusqlite::params![user_message_id, conversation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(database_error)?
+            .ok_or_else(|| "retry target message was not found".to_string())?;
+        if stored_content != user_content {
+            return Err("retry content does not match the stored user message".into());
+        }
+        let now = now_unix_seconds()?;
+        let changed = transaction
+            .execute(
+                "UPDATE conversations
+                 SET model_id = COALESCE(?2, model_id),
+                     system_prompt = COALESCE(?3, system_prompt),
+                     params_json = ?4, updated_at = ?5
+                 WHERE id = ?1",
+                rusqlite::params![
+                    conversation_id,
+                    model_id,
+                    system_prompt,
+                    encoded_params,
+                    now
+                ],
+            )
+            .map_err(database_error)?;
+        if changed == 0 {
+            return Err("conversation not found".into());
+        }
+        transaction
+            .execute(
+                "DELETE FROM messages WHERE conversation_id = ?1 AND id > ?2",
+                rusqlite::params![conversation_id, user_message_id],
+            )
+            .map_err(database_error)?;
+        transaction
+            .execute(
+                "INSERT INTO messages (conversation_id, role, content, status, created_at)
+                 VALUES (?1, 'assistant', '', 'streaming', ?2)",
+                rusqlite::params![conversation_id, now],
+            )
+            .map_err(database_error)?;
+        let assistant_id = transaction.last_insert_rowid();
+        transaction.commit().map_err(database_error)?;
+        Ok((conversation_id.to_owned(), assistant_id))
+    }
+
     pub fn flush_assistant_partial(&self, message_id: i64, content: &str) -> Result<(), String> {
         let connection = self.lock()?;
         let changed = connection
@@ -986,6 +1050,173 @@ mod tests {
         assert_eq!(message.status, MessageStatus::Stopped);
         assert_eq!(message.content, "partial response");
         assert_eq!(message.prompt_tokens, Some(4));
+    }
+
+    #[test]
+    fn retry_replaces_the_target_exchange_and_truncates_later_turns() {
+        let (_directory, store) = store();
+        let (conversation_id, first_assistant_id) = store
+            .begin_exchange(None, None, None, &Value::Null, "first question")
+            .expect("first exchange");
+        store
+            .finalize_assistant_message(
+                first_assistant_id,
+                MessageStatus::Stopped,
+                "partial first reply",
+                None,
+                None,
+                None,
+            )
+            .expect("stop first reply");
+        let (_, second_assistant_id) = store
+            .begin_exchange(
+                Some(&conversation_id),
+                None,
+                None,
+                &Value::Null,
+                "second question",
+            )
+            .expect("second exchange");
+        store
+            .finalize_assistant_message(
+                second_assistant_id,
+                MessageStatus::Complete,
+                "second reply",
+                None,
+                None,
+                None,
+            )
+            .expect("complete second reply");
+        let first_user_id = store
+            .get_conversation(&conversation_id)
+            .expect("get conversation")
+            .messages[0]
+            .id;
+
+        let (retried_conversation_id, retried_assistant_id) = store
+            .retry_exchange(
+                &conversation_id,
+                first_user_id,
+                None,
+                None,
+                &Value::Null,
+                "first question",
+            )
+            .expect("retry first exchange");
+
+        let messages = store
+            .get_conversation(&retried_conversation_id)
+            .expect("get retried conversation")
+            .messages;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].id, first_user_id);
+        assert_eq!(messages[0].content, "first question");
+        assert_eq!(messages[1].id, retried_assistant_id);
+        assert_eq!(messages[1].status, MessageStatus::Streaming);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message.role == "user")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn failed_retries_preserve_messages_and_conversation_settings() {
+        let (_directory, store) = store();
+        let params = serde_json::json!({ "temperature": 0.3, "max_tokens": 96 });
+        let (conversation_id, first_assistant_id) = store
+            .begin_exchange(
+                None,
+                Some("model-a"),
+                Some("stored prompt"),
+                &params,
+                "first question",
+            )
+            .expect("first exchange");
+        store
+            .finalize_assistant_message(
+                first_assistant_id,
+                MessageStatus::Stopped,
+                "partial first reply",
+                None,
+                None,
+                None,
+            )
+            .expect("stop first reply");
+        let (_, second_assistant_id) = store
+            .begin_exchange(
+                Some(&conversation_id),
+                None,
+                None,
+                &params,
+                "second question",
+            )
+            .expect("second exchange");
+        store
+            .finalize_assistant_message(
+                second_assistant_id,
+                MessageStatus::Complete,
+                "second reply",
+                None,
+                None,
+                None,
+            )
+            .expect("complete second reply");
+        store
+            .set_system_prompt(&conversation_id, "saved prompt")
+            .expect("set prompt");
+        store
+            .set_params(&conversation_id, &params)
+            .expect("set params");
+        let original = store
+            .get_conversation(&conversation_id)
+            .expect("snapshot conversation");
+        let first_user_id = original.messages[0].id;
+
+        assert!(store
+            .retry_exchange(
+                &conversation_id,
+                i64::MAX,
+                Some("model-b"),
+                Some("changed prompt"),
+                &serde_json::json!({ "temperature": 1.0 }),
+                "first question",
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .get_conversation(&conversation_id)
+                .expect("conversation after rejected target"),
+            original
+        );
+
+        store
+            .lock()
+            .expect("lock")
+            .execute_batch(
+                "CREATE TRIGGER reject_retry_assistant BEFORE INSERT ON messages
+                 WHEN NEW.role = 'assistant' AND NEW.status = 'streaming'
+                 BEGIN SELECT RAISE(ABORT, 'retry insert rejected'); END;",
+            )
+            .expect("create failure trigger");
+        assert!(store
+            .retry_exchange(
+                &conversation_id,
+                first_user_id,
+                Some("model-b"),
+                Some("changed prompt"),
+                &serde_json::json!({ "temperature": 1.0 }),
+                "first question",
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .get_conversation(&conversation_id)
+                .expect("conversation after rollback"),
+            original
+        );
     }
 
     #[test]

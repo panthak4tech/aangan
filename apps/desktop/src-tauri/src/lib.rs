@@ -818,6 +818,7 @@ pub fn run() -> Result<(), tauri::Error> {
             runtime_clear_logs,
             runtime_copy_diagnostics,
             runtime_endpoint,
+            chat::chat_tokenize,
             chat::chat_send,
             chat::chat_stop,
             chat::chat_list_conversations,

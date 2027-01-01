@@ -4,7 +4,7 @@ export const en = {
     tagline: "Open AI models that fit your PC",
     metaDescription: "Aangan checks your PC's hardware and recommends open AI models offline, with optional catalog refresh.",
   },
-  nav: { scan: "Scan", models: "Models", runtimes: "Runtimes", settings: "Settings", label: "Main navigation" },
+  nav: { scan: "Scan", models: "Models", chat: "Chat", runtimes: "Runtimes", settings: "Settings", label: "Main navigation" },
   views: {
     downloads: {
       title: "Downloads",

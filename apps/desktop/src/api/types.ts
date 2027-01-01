@@ -116,6 +116,39 @@ export interface ChatConversation extends ChatConversationSummary {
   messages: StoredChatMessage[];
 }
 
+export type ChatRole = "system" | "user" | "assistant";
+
+export interface ChatMessageRequest {
+  role: ChatRole;
+  content: string;
+}
+
+export interface ChatRequest {
+  messages: ChatMessageRequest[];
+  temperature: number | null;
+  max_tokens: number | null;
+  conversation_id: string | null;
+  retry_message_id?: number | null;
+}
+
+export type ChatErrorKind =
+  | "serverNotReady"
+  | "contextFull"
+  | "serverCrashed"
+  | "busy"
+  | "badResponse"
+  | "other";
+
+export type ChatEvent =
+  | { type: "started"; request_id: string }
+  | { type: "conversation"; conversationId: string }
+  | { type: "delta"; text: string }
+  | { type: "usage"; prompt_tokens: number; completion_tokens: number }
+  | { type: "timings"; prompt_tok_s: number; gen_tok_s: number }
+  | { type: "finished"; reason: string }
+  | { type: "stopped" }
+  | { type: "error"; kind: ChatErrorKind; message: string };
+
 export interface DeleteStorageResult {
   downloadRecordRetired: boolean;
   warning: string | null;
